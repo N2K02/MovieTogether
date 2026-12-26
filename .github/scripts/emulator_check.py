@@ -45,6 +45,16 @@ class Viewer:
         self.events, self.token = [], token
         self.socket = connect("ws://127.0.0.1:18787/ws", additional_headers={"Authorization": f"Bearer {token}"})
         threading.Thread(target=self.listen, daemon=True).start()
+        threading.Thread(target=self.breathe, daemon=True).start()
+
+    def breathe(self):
+        """The app shows it is still there every 5 seconds; the host lets go of a viewer silent for 10."""
+        while not self.last("closed"):
+            try:
+                self.send(type="here")
+            except Exception:
+                return
+            time.sleep(5)
 
     def listen(self):
         try:
