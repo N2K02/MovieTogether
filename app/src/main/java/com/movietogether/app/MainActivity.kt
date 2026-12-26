@@ -107,6 +107,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Android stops showing the permission question after two refusals; settings is then the only way. */
+private fun openAppSettings(context: android.content.Context) {
+    runCatching {
+        context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName)))
+    }
+}
+
 private enum class Screen { HOME, HOST, GUEST, SETTINGS, UPDATES }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -169,6 +176,27 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
     val chatPermissionRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Android may still require the user to allow bubbles in system settings. */ }
+    var localNetworkGranted by remember { mutableStateOf(LocalNetworkAccess.granted(context)) }
+    var localNetworkBlocked by remember { mutableStateOf(false) }
+    val afterLocalNetwork = remember { arrayOfNulls<(Boolean) -> Unit>(1) }
+    val localNetworkRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        localNetworkGranted = LocalNetworkAccess.granted(context)
+        val next = afterLocalNetwork[0]
+        afterLocalNetwork[0] = null
+        next?.invoke(granted)
+    }
+    fun withLocalNetwork(next: (Boolean) -> Unit) {
+        afterLocalNetwork[0] = next
+        localNetworkRequest.launch(LocalNetworkAccess.PERMISSION)
+    }
+    // The user may change the permission in Android settings and come back.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        localNetworkGranted = LocalNetworkAccess.granted(context)
+        if (localNetworkGranted) localNetworkBlocked = false
+        onPauseOrDispose { }
+    }
     val quitCoordinator = remember(context, activity) {
         AppShutdownCoordinator(
             cleanupActions = listOf(
@@ -191,6 +219,14 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
         fun connect(address: RoomAddress) {
             if (!RoomTransportPolicy.mayConnect(address)) {
                 joinError = RoomTransportPolicy.TLS_REQUIRED_MESSAGE
+                return
+            }
+            // Ask before connecting: Android 17 silently blocks local rooms without this permission.
+            if (LocalNetworkAccess.neededToJoin(context, address)) {
+                withLocalNetwork { granted ->
+                    localNetworkBlocked = !granted
+                    if (granted) connect(address) else joinError = LocalNetworkAccess.BLOCKED_MESSAGE
+                }
                 return
             }
             RoomRuntime.leaveRoom()
@@ -223,28 +259,32 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
         }
     }
 
+    fun hostMovie(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val title = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: "Selected movie"
+        RoomRuntime.leaveRoom()
+        showChat = false
+        lastSeenMessageCount = 0
+        HostService.start(context, uri, title)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) {
+            chatPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        selectedFileString = uri.toString()
+        page = Screen.HOST
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val title = runCatching {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }
-            }.getOrNull() ?: "Selected movie"
-            RoomRuntime.leaveRoom()
-            showChat = false
-            lastSeenMessageCount = 0
-            HostService.start(context, uri, title)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED) {
-                chatPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            selectedFileString = uri.toString()
-            page = Screen.HOST
+            // Hosting still starts after a refusal: the room page then explains why viewers cannot connect.
+            if (LocalNetworkAccess.neededToHost(context)) withLocalNetwork { hostMovie(uri) } else hostMovie(uri)
         }
     }
 
@@ -387,6 +427,9 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                                 singleLine = true,
                             )
                             if (joinError != null) Text(joinError!!, color = MaterialTheme.colorScheme.error)
+                            if (localNetworkBlocked) OutlinedButton(onClick = { openAppSettings(context) }) {
+                                Text("Open Android settings")
+                            }
                             Button(onClick = { connectInvitation(joinText) }) { Text("Join watch party") }
                         }
                     }
@@ -401,6 +444,15 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                         if (!inPictureInPicture) {
                         Text(host.title, style = MaterialTheme.typography.titleLarge)
                         Text("Server running · ${host.viewers} connected viewers")
+                        if (!localNetworkGranted) ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Viewers cannot connect yet", style = MaterialTheme.typography.titleMedium)
+                                Text("Android is blocking local network access for MovieTogether.")
+                                Button(onClick = {
+                                    withLocalNetwork { granted -> if (!granted) openAppSettings(context) }
+                                }) { Text("Allow") }
+                            }
+                        }
                         val address = host.address
                         if (address != null) {
                             OutlinedTextField(

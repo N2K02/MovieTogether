@@ -11,6 +11,8 @@ This edition keeps **movie streaming inside the host Android APK**. Firebase Rea
 - **Does not work automatically:** Carrier-grade NAT, changing private IP addresses, or strict firewalls. Firebase codes can point to a new host IP when updated, but cannot create a network path through NAT.
 - **Security:** Plain HTTP/WS links are limited by the guest app to local/private/VPN addresses. Public links must use a valid HTTPS/WSS certificate and reachable reverse proxy. TLS terminates at the proxy, so also protect its connection to the phone with a VPN or trusted local network. There is still no built-in universal relay or automatic NAT traversal.
 
+On **Android 17 or newer**, MovieTogether asks for **local network access** when you first host a room or join one on Wi-Fi, a hotspot or a VPN. Without it Android blocks the connection. If you refused it, use the button shown in the app to open Android settings.
+
 ## How to host
 
 1. Install the same version of the MovieTogether APK on the host phone and guest devices (Android 8.0+).
