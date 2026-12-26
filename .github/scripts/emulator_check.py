@@ -97,6 +97,8 @@ def starts():
     alive(PACKAGE)
     screenshot("1-first-start")
     shell(f"am force-stop {PACKAGE}")
+    # Android explains full screen once, over the app.
+    shell("settings put secure immersive_mode_confirmations confirmed")
     for permission in ("POST_NOTIFICATIONS", "ACCESS_LOCAL_NETWORK"):
         shell(f"pm grant {PACKAGE} android.permission.{permission}", check=False)
     if sdk() >= 37 and "ACCESS_LOCAL_NETWORK: granted=true" not in shell(f"dumpsys package {PACKAGE}"):
@@ -226,6 +228,10 @@ def waits():
     wait_for("the room went on", lambda: viewer.last("playback").get("playing"))
     tap("Full screen")
     time.sleep(2)
+    try:
+        tap("Got it", timeout=3)
+    except CheckFailed:
+        pass  # Not shown.
     screenshot("11-full-screen")
     back()
     see("Pause all")
