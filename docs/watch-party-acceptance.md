@@ -1,5 +1,7 @@
 # MovieTogether experimental acceptance checklist
 
+`.github/workflows/emulator-check.yml` now uses the release build on an emulator as host and as viewer: streaming, chat, pause and resume from both sides, waiting for a stalled viewer, following jumps, and reconnecting. The list below is for real phones.
+
 PR #4 must remain experimental until the scenarios below are confirmed on real Android devices.
 
 - [ ] Two phones on same Wi-Fi: host picks an MP4, guest enters invite, playback starts.

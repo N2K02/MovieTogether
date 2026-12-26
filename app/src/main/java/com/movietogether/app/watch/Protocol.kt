@@ -69,6 +69,10 @@ data class PlaybackSnapshot(
 object PlaybackRules {
     fun displayName(name: String): String = name.trim().take(30).ifBlank { "Guest" }
 
+    /** The saved name no longer comes from what is being typed: another screen changed it. */
+    fun changedElsewhere(typed: String, saved: String): Boolean =
+        typed.isNotBlank() && typed.trim().take(30) != saved
+
     fun control(current: PlaybackSnapshot, playing: Boolean, actor: String, positionMs: Long): PlaybackSnapshot? {
         if (current.playing == playing) return null
         return current.copy(
@@ -86,12 +90,28 @@ object PlaybackRules {
         // A seek should not overwrite who last paused/resumed the room.
         return current.copy(positionMs = newPosition, revision = current.revision + 1)
     }
+
+    /** The room pauses or resumes by itself because a viewer's video ran out of data. */
+    fun automatic(current: PlaybackSnapshot, playing: Boolean, positionMs: Long, waitingFor: String?): PlaybackSnapshot? =
+        if (current.playing == playing) null else current.copy(
+            positionMs = positionMs.coerceAtLeast(0), playing = playing,
+            revision = current.revision + 1, changedBy = waitingFor,
+            change = if (playing) null else "waiting",
+        )
+
+    /** The movie ran out. Nobody paused it, so nobody is named. */
+    fun finish(current: PlaybackSnapshot, positionMs: Long): PlaybackSnapshot? =
+        if (!current.playing) null else current.copy(
+            positionMs = positionMs.coerceAtLeast(0), playing = false,
+            revision = current.revision + 1, changedBy = null, change = "finished",
+        )
 }
 
 data class ChatEntry(
     val sender: String,
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
+    val mine: Boolean = false,
 )
 
 data class HostStatus(
@@ -104,5 +124,7 @@ data class HostStatus(
 
 data class GuestStatus(
     val connected: Boolean = false,
+    /** The room was open and is being reopened: keep the video on screen meanwhile. */
+    val reconnecting: Boolean = false,
     val error: String? = null,
 )

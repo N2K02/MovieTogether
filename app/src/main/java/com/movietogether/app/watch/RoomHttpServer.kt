@@ -17,6 +17,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -29,9 +30,13 @@ internal class RoomHttpServer(
 ) : NanoWSD(RoomRuntime.PORT) {
     private val viewers = CopyOnWriteArrayList<RoomSocket>()
     private val nextGuestId = AtomicInteger()
-    private val rangeSlots = Semaphore(5)
+    // A player opens a second stream while its first one closes, for example after a jump.
+    private val rangeSlots = Semaphore(2 * MAX_VIEWERS)
+    private val senders = Executors.newCachedThreadPool { task ->
+        Thread(task, "MovieTogetherSend").apply { isDaemon = true }
+    }
     private val size: Long = determineSize()
-    private val mime = "video/mp4"
+    private val mime = VideoType.of(runCatching { context.contentResolver.getType(uri) }.getOrNull(), title)
 
     init { require(size > 0) { "The selected video must have a readable size" } }
 
@@ -157,16 +162,27 @@ internal class RoomHttpServer(
 
     inner class RoomSocket(handshake: IHTTPSession) : WebSocket(handshake) {
         // The server owns attribution; wire messages cannot change another guest's identity.
-        private val identity = RoomParticipantIdentity(nextGuestId.incrementAndGet())
+        private val id = nextGuestId.incrementAndGet()
+        private val identity = RoomParticipantIdentity(id)
+        @Volatile private var viewerName = "a viewer"
+        val outbox = ViewerOutbox(senders, ::send) { drop() }
+
+        private fun drop() {
+            outbox.close()
+            if (viewers.remove(this)) {
+                RoomRuntime.onViewerCount(viewers.size)
+                RoomRuntime.onViewerStall(id, viewerName, stalled = false)
+            }
+        }
 
         override fun onOpen() {
-            if (viewers.size >= 5) {
+            if (viewers.size >= MAX_VIEWERS) {
                 close(WebSocketFrame.CloseCode.PolicyViolation, "Room full", false)
                 return
             }
             viewers.add(this)
             RoomRuntime.onViewerCount(viewers.size)
-            send(RoomRuntime.playbackWire())
+            outbox.postPlayback(RoomRuntime.playbackWire())
         }
 
         override fun onMessage(message: WebSocketFrame) {
@@ -174,7 +190,14 @@ internal class RoomHttpServer(
             if (text.length > 2048) return
             val event = runCatching { JSONObject(text) }.getOrNull() ?: return
             when (event.optString("type")) {
-                "chat" -> receiveGuestChat(event, identity.claim(event.optString("name", "Guest")))
+                "chat" -> receiveGuestChat(event, identity.claim(event.optString("name", "Guest")), this)
+                // Lets a viewer learn how long messages take to arrive.
+                "ping" -> outbox.postMessage(JSONObject().put("type", "pong")
+                    .put("at", event.optLong("at")).toString())
+                "stall" -> {
+                    viewerName = PlaybackRules.displayName(event.optString("name", "Guest"))
+                    RoomRuntime.onViewerStall(id, viewerName, event.optBoolean("stalled"))
+                }
                 "playback_control" -> if (event.has("playing") &&
                     event.opt("playing") is Boolean) {
                     RoomRuntime.receiveGuestPlaybackControl(
@@ -186,33 +209,37 @@ internal class RoomHttpServer(
         }
 
         override fun onPong(pong: WebSocketFrame) {}
-        override fun onException(exception: IOException) { viewers.remove(this); RoomRuntime.onViewerCount(viewers.size) }
+        override fun onException(exception: IOException) = drop()
         override fun onClose(code: WebSocketFrame.CloseCode, reason: String, initiatedByRemote: Boolean) {
-            viewers.remove(this)
-            RoomRuntime.onViewerCount(viewers.size)
+            drop()
         }
     }
 
     // Host messages use the host's chosen name; guest names are bound to their
     // authenticated socket and cannot be changed independently of playback.
-    fun receiveHostChat(event: JSONObject) = receiveGuestChat(event, null)
+    fun receiveHostChat(event: JSONObject) = receiveGuestChat(event, null, null)
 
-    private fun receiveGuestChat(event: JSONObject, verifiedGuestName: String?) {
+    private fun receiveGuestChat(event: JSONObject, verifiedGuestName: String?, author: RoomSocket?) {
         val name = verifiedGuestName ?:
             event.optString("name", "Guest").trim().take(30).ifBlank { "Guest" }
         val text = event.optString("text").trim().take(500)
         if (text.isEmpty()) return
         val timestamp = System.currentTimeMillis()
-        RoomRuntime.recordChat(name, text, timestamp)
-        broadcast(JSONObject().put("type", "chat").put("name", name)
-            .put("text", text).put("timeMs", timestamp).toString())
+        RoomRuntime.recordChat(name, text, timestamp, mine = author == null)
+        // The name viewers see carries a number, so the author's own copy is marked instead.
+        viewers.forEach { viewer ->
+            viewer.outbox.postMessage(JSONObject().put("type", "chat").put("name", name)
+                .put("text", text).put("timeMs", timestamp).put("mine", viewer === author).toString())
+        }
     }
 
-    fun broadcast(payload: String) {
-        viewers.forEach { viewer ->
-            runCatching { if (viewer.isOpen) viewer.send(payload) }
-                .onFailure { viewers.remove(viewer) }
-        }
-        RoomRuntime.onViewerCount(viewers.size)
+    fun broadcastPlayback(payload: String) = viewers.forEach { it.outbox.postPlayback(payload) }
+
+    override fun stop() {
+        super.stop()
+        viewers.forEach { it.outbox.close() }
+        senders.shutdownNow()
     }
+
+    private companion object { const val MAX_VIEWERS = 5 }
 }

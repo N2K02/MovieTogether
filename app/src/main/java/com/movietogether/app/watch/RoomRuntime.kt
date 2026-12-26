@@ -33,6 +33,14 @@ object RoomRuntime {
     private var activeRoom: RoomAddress? = null
     private var socketGeneration = 0L
     private var retryAttempt = 0
+    private var wasConnected = false
+    private var pingJob: Job? = null
+    val latency = RoomLatency()
+    private val stallGuard = StallGuard()
+    private var stallTimeout: Job? = null
+
+    /** The host may prefer that the movie never pauses by itself. */
+    @Volatile var waitForViewers = true
     private val client = OkHttpClient.Builder()
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -72,6 +80,8 @@ object RoomRuntime {
     }
 
     @Synchronized fun stopServer() {
+        stallTimeout?.cancel()
+        stallGuard.reset()
         server?.stop()
         server = null
         host.value = HostStatus()
@@ -90,6 +100,11 @@ object RoomRuntime {
     @Synchronized fun hostSeekTo(positionMs: Long) {
         if (!host.value.running) return
         PlaybackRules.seek(playback.value, positionMs)?.let(::publishPlayback)
+    }
+
+    /** The host's video reached its end: everyone stops there. */
+    @Synchronized fun hostFinished(positionMs: Long) {
+        if (host.value.running) PlaybackRules.finish(playback.value, positionMs)?.let(::publishPlayback)
     }
 
     /** Anyone can request play/pause. Guests send a request; host applies and broadcasts it. */
@@ -114,9 +129,44 @@ object RoomRuntime {
     }
 
     private fun applyPlaybackControl(playing: Boolean, name: String, positionMs: Long?) {
+        stallGuard.stopWaiting() // A person decided; that always wins over the automatic pause.
         val previous = playback.value
         PlaybackRules.control(previous, playing, name, positionMs ?: previous.positionMs)
             ?.let(::publishPlayback)
+    }
+
+    /** A viewer's video ran out of data, or has enough again. */
+    @Synchronized internal fun onViewerStall(viewer: Int, name: String, stalled: Boolean) {
+        if (!host.value.running) return
+        val now = SystemClock.elapsedRealtime()
+        if (stalled) {
+            if (!waitForViewers || !stallGuard.stalled(viewer, playback.value.playing, now)) return
+            setAutomatically(playing = false, waitingFor = name)
+            stallTimeout?.cancel()
+            stallTimeout = networkScope.launch {
+                delay(StallGuard.LONGEST_WAIT_MS)
+                synchronized(this@RoomRuntime) {
+                    if (isActive && stallGuard.stopWaiting()) setAutomatically(playing = true)
+                }
+            }
+        } else if (stallGuard.caughtUp(viewer)) {
+            stallTimeout?.cancel()
+            setAutomatically(playing = true)
+        }
+    }
+
+    private fun setAutomatically(playing: Boolean, waitingFor: String? = null) {
+        if (!host.value.running) return
+        val current = playback.value
+        PlaybackRules.automatic(current, playing,
+            PlaybackSyncPolicy.targetPosition(current, SystemClock.elapsedRealtime()), waitingFor)
+            ?.let(::publishPlayback)
+    }
+
+    /** Guests tell the host when their video stops for lack of data, and when it can go on. */
+    fun reportStall(stalled: Boolean, name: String) {
+        if (guest.value.connected) guestSocket?.send(JSONObject().put("type", "stall")
+            .put("stalled", stalled).put("name", PlaybackRules.displayName(name)).toString())
     }
 
     /** Periodic host position updates never change play/pause or its attribution. */
@@ -131,7 +181,7 @@ object RoomRuntime {
 
     private fun publishPlayback(snapshot: PlaybackSnapshot) {
         playback.value = snapshot.copy(observedAtElapsedMs = SystemClock.elapsedRealtime())
-        server?.broadcast(playbackWire())
+        server?.broadcastPlayback(playbackWire())
     }
 
     fun sendChat(name: String, body: String) {
@@ -144,10 +194,10 @@ object RoomRuntime {
         else guestSocket?.send(message.toString())
     }
 
-    fun recordChat(sender: String, body: String, timestamp: Long = System.currentTimeMillis()) {
-        val entry = ChatEntry(sender.take(30), body.take(500), timestamp)
+    fun recordChat(sender: String, body: String, timestamp: Long = System.currentTimeMillis(), mine: Boolean = false) {
+        val entry = ChatEntry(sender.take(30), body.take(500), timestamp, mine)
         messages.value = (messages.value + entry).takeLast(100)
-        com.movietogether.app.RoomChatBubbleNotifications.onNewMessage(entry)
+        if (!mine) com.movietogether.app.RoomChatBubbleNotifications.onNewMessage(entry)
     }
 
     /**
@@ -160,13 +210,15 @@ object RoomRuntime {
         activeRoom = address
         val generation = ++socketGeneration
         retryAttempt = 0
+        wasConnected = false
+        latency.clear()
         guest.value = GuestStatus(error = "Connecting to room…")
         openSocket(address, generation)
     }
 
     @Synchronized private fun openSocket(address: RoomAddress, generation: Long) {
         if (socketGeneration != generation || activeRoom != address) return
-        guest.value = GuestStatus(error = if (retryAttempt == 0) "Connecting to room…"
+        guest.value = GuestStatus(reconnecting = wasConnected, error = if (retryAttempt == 0) "Connecting to room…"
             else "Reconnecting to room (attempt $retryAttempt)…")
         val request = Request.Builder().url(address.wsUrl)
             .header("Authorization", "Bearer ${address.token}").build()
@@ -180,7 +232,9 @@ object RoomRuntime {
                     retryAttempt = 0
                     reconnectJob?.cancel()
                     reconnectJob = null
+                    wasConnected = true
                     guest.value = GuestStatus(connected = true)
+                    measureLatency(webSocket, generation)
                 }
             }
 
@@ -205,7 +259,9 @@ object RoomRuntime {
                             }
                             "chat" -> recordChat(event.optString("name", "Guest"),
                                 event.optString("text"),
-                                event.optLong("timeMs", System.currentTimeMillis()))
+                                event.optLong("timeMs", System.currentTimeMillis()),
+                                event.optBoolean("mine"))
+                            "pong" -> latency.record(SystemClock.elapsedRealtime() - event.optLong("at"))
                         }
                     } catch (_: Exception) { /* Ignore malformed events. */ }
                 }
@@ -230,6 +286,18 @@ object RoomRuntime {
         })
     }
 
+    /** Older hosts ignore this question; the delay then counts as zero, as it always did. */
+    private fun measureLatency(webSocket: WebSocket, generation: Long) {
+        pingJob?.cancel()
+        pingJob = networkScope.launch {
+            var sent = 0
+            while (isActive && synchronized(this@RoomRuntime) { isCurrent(webSocket, generation) }) {
+                webSocket.send(JSONObject().put("type", "ping").put("at", SystemClock.elapsedRealtime()).toString())
+                delay(if (++sent < 5) 400L else 15_000L)
+            }
+        }
+    }
+
     private fun isCurrent(webSocket: WebSocket, generation: Long): Boolean =
         generation == socketGeneration && guestSocket === webSocket && activeRoom != null
 
@@ -238,7 +306,7 @@ object RoomRuntime {
     ) {
         if (!isCurrent(webSocket, generation)) return
         guestSocket = null
-        guest.value = GuestStatus(error = reason)
+        guest.value = GuestStatus(reconnecting = wasConnected && !terminal, error = reason)
         // A room close, explicit leave, revoked link or TLS trust failure must not spin.
         if (terminal) return
         val room = activeRoom ?: return
@@ -260,6 +328,9 @@ object RoomRuntime {
         reconnectJob = null
         activeRoom = null
         retryAttempt = 0
+        wasConnected = false
+        pingJob?.cancel()
+        pingJob = null
         val previous = guestSocket
         guestSocket = null
         previous?.close(1000, "Leaving")

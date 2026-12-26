@@ -49,7 +49,7 @@ class ChatBubbleActivity : ComponentActivity() {
                 ) { inner ->
                     Column(Modifier.fillMaxSize().padding(inner)) {
                         if (hosting.running || viewing.connected) {
-                            ChatPanel(displayName, { displayName = RoomProfile.setName(this@ChatBubbleActivity, it) })
+                            ChatPanel(displayName, { displayName = RoomProfile.setName(this@ChatBubbleActivity, it) }, showTitle = false)
                         } else {
                             Text(
                                 "No room connected. Rejoin through MovieTogether to chat.",
