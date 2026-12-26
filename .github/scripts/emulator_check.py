@@ -126,6 +126,8 @@ def starts():
 def hosts():
     """a video from the phone opens a room"""
     global viewer
+    shell(f"am force-stop {PACKAGE}")
+    launch(PACKAGE, ".MainActivity")
     tap("Choose movie & host")
     time.sleep(3)
     screenshot("5-picker")
@@ -323,7 +325,7 @@ def joins():
                      daemon=True).start()
     threading.Thread(target=host.clock, daemon=True).start()
     host.set(True, 200)
-    shell(f"am start -W -a android.intent.action.VIEW -d 'movietogether://join?host=10.0.2.2\\&port=8787\\&key={TOKEN}' {PACKAGE}")
+    shell(f"am start -W -a android.intent.action.VIEW -d 'movietogether://join?host=10.0.2.2&port=8787&key={TOKEN}' {PACKAGE}")
     see("Playing together", 40)
     host.say(type="subtitles", **{"from": 0, "cues": [[0, 890_000, "Said on the other phone"]]})
     see("Said on the other phone")
@@ -377,4 +379,4 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, hosts, streams, listens, stays_connected, waits, joins, survives])
+    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, waits])
