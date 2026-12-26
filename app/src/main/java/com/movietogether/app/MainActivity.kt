@@ -725,7 +725,11 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
     }
     if (!inPictureInPicture && showChat && ((page == Screen.HOST && host.running) ||
             (page == Screen.GUEST && guest.connected))) {
-        ModalBottomSheet(onDismissRequest = { showChat = false }) {
+        // Fully open: half open, the message box and Send were below the edge of the screen.
+        ModalBottomSheet(
+            onDismissRequest = { showChat = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
             ChatPanel(displayName, { displayName = RoomProfile.setName(context, it) })
         }
     }
@@ -771,7 +775,8 @@ internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit, sh
         if (showTitle) Text("Room chat", style = MaterialTheme.typography.titleLarge)
         DisplayNameField(displayName, setDisplayName)
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(scrollState),
+            // Gives way to the keyboard, so the message box stays in view.
+            Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp).verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (messages.isEmpty()) Text("No messages yet")
