@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 
 from websockets.datastructures import Headers
 from websockets.http11 import Response
@@ -24,6 +25,7 @@ from emulator import (CheckFailed, OUT, adb, alive, back, install, launch, ok, r
 PACKAGE = "com.movietogether.app"
 TOKEN = "pretendhostroomkeypretendhostroomkey"
 MOVIE = f"{OUT}/../movie.mp4"
+SPEECH = f"{OUT}/../speech.wav"
 
 
 def number(clock):
@@ -134,6 +136,32 @@ def streams():
     ok("the end of the file arrives, and nothing without the invitation")
 
 
+def listens():
+    """the host's phone writes subtitles from the movie's own sound, and the viewer gets them"""
+    scroll()
+    tap("Make subtitles from the sound")
+    see("Which language is spoken?")
+    see("40 MB")
+    screenshot("7b-language")
+    tap("Download and make")
+    began = time.time()
+    see("Subtitles made on this phone", 600)
+    print(f"  {time.time() - began:.0f} s for the download and 15 minutes of sound")
+    cues = []
+    for event in viewer.events:
+        if event["type"] == "subtitles":
+            cues = cues[:event["from"]] + event["cues"]
+    print("  the viewer has:", cues)
+    words = " ".join(c[2] for c in cues).lower()
+    if sum(w in words for w in ("one", "zero", "nine", "two", "eight", "three")) < 5:
+        raise CheckFailed("the spoken numbers are not in the subtitles")
+    if not 20_000 <= cues[0][0] <= 21_500:
+        raise CheckFailed(f"the first subtitle is not at the time the person starts speaking: {cues[0]}")
+    ok("the words and their times are right, on the other phone too")
+    shell("input swipe 540 700 540 1700 300")
+    time.sleep(1)
+
+
 def stays_connected():
     """playback and chat keep reaching the viewer"""
     tap("Play all")
@@ -207,6 +235,10 @@ class Host:
             except Exception:
                 self.sockets.remove(s)
 
+    def say(self, **event):
+        for s in list(self.sockets):
+            s.send(json.dumps(event))
+
     def clock(self):
         while True:
             time.sleep(1)
@@ -264,6 +296,13 @@ def joins():
     host.set(True, 200)
     shell(f"am start -W -a android.intent.action.VIEW -d 'movietogether://join?host=10.0.2.2\\&port=8787\\&key={TOKEN}' {PACKAGE}")
     see("Playing together", 40)
+    host.say(type="subtitles", **{"from": 0, "cues": [[0, 890_000, "Said on the other phone"]]})
+    see("Said on the other phone")
+    tap("Hide subtitles")
+    see("Show subtitles")
+    if any("Said on" in t for t in texts()):
+        raise CheckFailed("subtitles stay on screen after hiding them")
+    tap("Show subtitles")
     in_step("the viewer joined at the host's place")
     screenshot("12-viewer")
     host.set(True, 60)
@@ -303,8 +342,10 @@ def survives():
 
 
 if __name__ == "__main__":
+    # A person reading numbers: "one zero zero zero one, nine oh two one oh, zero one eight zero three".
+    urllib.request.urlretrieve("https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav", SPEECH)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=900",
-                    "-f", "lavfi", "-i", "sine=frequency=220:duration=900", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, hosts, streams, stays_connected, waits, joins, survives])
+    run(PACKAGE, [starts, hosts, streams, listens, stays_connected, waits, joins, survives])

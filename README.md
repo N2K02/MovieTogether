@@ -34,6 +34,7 @@ All of it runs on the phones, without any online service. The first two can be s
 - **Continue where you left off:** a movie you host opens at the last scene.
 - **Wait for slow viewers:** the room pauses when someone's video runs out of data and goes on once they caught up, for 20 seconds at most. A viewer who stalls three times within three minutes is no longer waited for.
 - **Staying in step:** each viewer measures how long messages take, and closes small gaps by playing up to 6% faster or slower instead of jumping. For larger gaps it jumps, and learns how long this phone needs to start again so the next jump lands in the right place.
+- **Subtitles from the sound:** under the movie, the host taps **Make subtitles from the sound** and picks the language that is spoken. The host's phone listens to the movie and writes the subtitles; everyone in the room sees them, already while the rest is being written, and can hide them on their own phone. No sound leaves the phone. The language is downloaded once (39 to 50 MB), after that it works without internet. **Settings → Make subtitles by itself** does it for every movie you host, unless the battery is below 30% and not charging. Expect mistakes, most of all with music or noise.
 - **Calls and headphones:** a phone call, another player or unplugged headphones pause the room for everyone.
 - **Dropped connections:** the video stays on screen while the viewer reconnects.
 
@@ -41,6 +42,7 @@ All of it runs on the phones, without any online service. The first two can be s
 
 - Jetpack Compose and shared `dev.n2k02:theme` / `dev.n2k02:updater`.
 - Android picture-in-picture and Android conversation notification bubbles; a separate embeddable Compose chat activity lets viewers exchange messages while the PiP video continues.
+- Speech recognition by [Vosk](https://alphacephei.com/vosk/) and its small models (Apache License 2.0), on the host's phone at background priority; viewers receive text over the room's WebSocket.
 - Android foreground `HostService` manages a single locally embedded NanoHTTPD server.
 - The embedded server only exposes the SAF-selected video over authenticated GET/HEAD byte-range requests.
 - The guest uses a Media3 ExoPlayer authenticated HTTP/HTTPS DataSource, with local monotonic-clock target prediction and periodic drift correction.

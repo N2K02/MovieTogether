@@ -453,6 +453,7 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (selectedFile != null) HostSubtitles(selectedFile!!)
                         if (!localNetworkGranted) ElevatedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Viewers cannot connect yet", style = MaterialTheme.typography.titleMedium)
@@ -635,6 +636,13 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                         "Pauses by itself when someone's video stops loading, and goes on once they catch up. " +
                             "It stops waiting for a connection that keeps failing.", waitForViewers,
                     ) { waitForViewers = it; RoomPreferences.setWaitForViewers(context, it) }
+                    var autoSubtitles by remember { mutableStateOf(RoomPreferences.autoSubtitles(context)) }
+                    SettingSwitch(
+                        Icons.Rounded.Subtitles, "Make subtitles by itself",
+                        "For every movie you host, on this phone, in a language you downloaded once. " +
+                            "Not when the battery is below ${AutoSubtitles.MIN_BATTERY}%.", autoSubtitles,
+                    ) { autoSubtitles = it; RoomPreferences.setAutoSubtitles(context, it) }
+                    DownloadedLanguages()
                     ListItem(
                         headlineContent = { Text("Hosting and connectivity") },
                         supportingContent = {

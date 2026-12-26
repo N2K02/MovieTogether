@@ -183,6 +183,7 @@ internal class RoomHttpServer(
             viewers.add(this)
             RoomRuntime.onViewerCount(viewers.size)
             outbox.postPlayback(RoomRuntime.playbackWire())
+            RoomSubtitles.wire()?.let(outbox::postMessage)
         }
 
         override fun onMessage(message: WebSocketFrame) {
@@ -232,6 +233,8 @@ internal class RoomHttpServer(
                 .put("text", text).put("timeMs", timestamp).put("mine", viewer === author).toString())
         }
     }
+
+    fun broadcast(payload: String) = viewers.forEach { it.outbox.postMessage(payload) }
 
     fun broadcastPlayback(payload: String) = viewers.forEach { it.outbox.postPlayback(payload) }
 

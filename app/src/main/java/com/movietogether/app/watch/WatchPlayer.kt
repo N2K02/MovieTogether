@@ -14,6 +14,8 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +35,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import com.movietogether.app.RoomPreferences
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -235,6 +238,9 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
         while (isActive) { positionMs = player.currentPosition; delay(500L) }
     }
 
+    val subtitles by RoomSubtitles.state.collectAsState()
+    var showSubtitles by remember { mutableStateOf(RoomPreferences.showSubtitles(context)) }
+
     var showControls by remember { mutableStateOf(true) }
     if (fullscreen && showControls && snapshot.playing) LaunchedEffect(Unit) { delay(3_500L); showControls = false }
 
@@ -259,6 +265,15 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
                 it.keepScreenOn = snapshot.playing
             },
             modifier = Modifier.fillMaxSize(),
+        )
+        if (showSubtitles && subtitles.cues.isNotEmpty()) SubtitleLine(
+            subtitles.cues, snapshot.playing, { player.currentPosition },
+            when {
+                fullscreen -> MaterialTheme.typography.titleLarge
+                inPictureInPicture -> MaterialTheme.typography.labelSmall
+                else -> MaterialTheme.typography.bodyMedium
+            },
+            Modifier.align(Alignment.BottomCenter).padding(bottom = if (fullscreen && showControls) 72.dp else 8.dp),
         )
         if (playbackState == Player.STATE_BUFFERING && problem == null) CircularProgressIndicator(color = Color.White)
         if (fullscreen && showControls) Row(
@@ -315,6 +330,13 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
             IconButton(onClick = { jumpTo(player.currentPosition + 10_000L) }) {
                 Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds")
             }
+        }
+        if (subtitles.cues.isNotEmpty()) IconButton(onClick = {
+            showSubtitles = !showSubtitles
+            RoomPreferences.setShowSubtitles(context, showSubtitles)
+        }) {
+            Icon(if (showSubtitles) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
+                contentDescription = if (showSubtitles) "Hide subtitles" else "Show subtitles")
         }
         IconButton(onClick = { showControls = true; onFullscreen(true) }) {
             Icon(Icons.Rounded.Fullscreen, contentDescription = "Full screen")

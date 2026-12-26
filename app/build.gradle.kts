@@ -15,6 +15,8 @@ android {
     defaultConfig {
         applicationId = "com.movietogether.app"
         minSdk = 26
+        // The speech library is native code: 32-bit x86 phones no longer exist.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersion + appVersionSuffix
@@ -47,6 +49,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
     implementation("org.nanohttpd:nanohttpd-websocket:2.3.1")
+    // Recognizes speech on the phone, for subtitles (Apache 2.0)
+    implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-auth")

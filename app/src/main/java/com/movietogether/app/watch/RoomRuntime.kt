@@ -72,6 +72,7 @@ object RoomRuntime {
                 running = true, title = title,
                 address = RoomAddress(networkAddress, PORT, token),
             )
+            RoomSubtitles.openRoom(context, uri)
         } catch (t: Exception) {
             Log.e("MovieTogether", "Host server failed", t)
             host.value = HostStatus(error = t.message ?: "Server failed")
@@ -84,6 +85,7 @@ object RoomRuntime {
         stallGuard.reset()
         server?.stop()
         server = null
+        RoomSubtitles.clear()
         host.value = HostStatus()
         playback.value = PlaybackSnapshot()
         messages.value = emptyList()
@@ -179,6 +181,8 @@ object RoomRuntime {
         publishPlayback(current.copy(positionMs = nextPosition, revision = current.revision + 1))
     }
 
+    internal fun broadcast(payload: String) { server?.broadcast(payload) }
+
     private fun publishPlayback(snapshot: PlaybackSnapshot) {
         playback.value = snapshot.copy(observedAtElapsedMs = SystemClock.elapsedRealtime())
         server?.broadcastPlayback(playbackWire())
@@ -261,6 +265,7 @@ object RoomRuntime {
                                 event.optString("text"),
                                 event.optLong("timeMs", System.currentTimeMillis()),
                                 event.optBoolean("mine"))
+                            "subtitles" -> RoomSubtitles.receive(event)
                             "pong" -> latency.record(SystemClock.elapsedRealtime() - event.optLong("at"))
                         }
                     } catch (_: Exception) { /* Ignore malformed events. */ }
@@ -336,6 +341,7 @@ object RoomRuntime {
         previous?.close(1000, "Leaving")
         guest.value = GuestStatus()
         if (!host.value.running) {
+            RoomSubtitles.clear()
             playback.value = PlaybackSnapshot()
             messages.value = emptyList()
         }
