@@ -14,8 +14,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import org.junit.rules.TemporaryFolder
 
+// Android's own JSON is only a stub in plain unit tests.
+@RunWith(RobolectricTestRunner::class)
 class SpokenSubtitlesTest {
     @get:Rule val folder = TemporaryFolder()
 

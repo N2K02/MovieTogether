@@ -6,7 +6,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+// Android's own JSON is only a stub in plain unit tests.
+@RunWith(RobolectricTestRunner::class)
 class RoomSubtitlesTest {
     private val cues = listOf(SubtitleCue(1_000, 2_000, "One"), SubtitleCue(2_000, 3_500, "Two\nlines"), SubtitleCue(9_000, 9_500, "\"Three\""))
 
