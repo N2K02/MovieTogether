@@ -38,6 +38,19 @@ def scroll():
     time.sleep(1)
 
 
+def download(url, target):
+    """GitHub's file server is sometimes too busy for a moment."""
+    for pause in (5, 15, 30, 60, 0):
+        try:
+            urllib.request.urlretrieve(url, target)
+            return
+        except OSError as error:
+            if not pause:
+                raise
+            print(f"  {error}, trying again")
+            time.sleep(pause)
+
+
 class Viewer:
     """A second phone watching the app's room."""
 
@@ -353,7 +366,7 @@ def survives():
 
 if __name__ == "__main__":
     # A person reading numbers: "one zero zero zero one, nine oh two one oh, zero one eight zero three".
-    urllib.request.urlretrieve("https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav", SPEECH)
+    download("https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav", SPEECH)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=900",
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
