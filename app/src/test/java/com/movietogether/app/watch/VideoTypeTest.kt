@@ -20,8 +20,9 @@ class VideoTypeTest {
     }
 
     @Test fun typingANameIsNeverInterrupted() {
-        assertFalse(PlaybackRules.changedElsewhere("Anna ", "Anna"))
-        assertFalse("clearing the box to type a new name", PlaybackRules.changedElsewhere("", "Anna"))
-        assertTrue(PlaybackRules.changedElsewhere("Anna", "Bob"))
+        assertEquals("a space at the end stays while typing", "Anna ", PlaybackRules.nameInBox(true, "Anna ", "Anna"))
+        assertEquals("clearing the box to type a new name", "", PlaybackRules.nameInBox(true, "", "Anna"))
+        assertEquals("fast typing is ahead of what is saved", "Annabel", PlaybackRules.nameInBox(true, "Annabel", "Annab"))
+        assertEquals("changed on another screen, or left empty", "Bob", PlaybackRules.nameInBox(false, "", "Bob"))
     }
 }

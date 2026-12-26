@@ -16,13 +16,13 @@ import com.movietogether.app.watch.PlaybackRules
 @Composable
 internal fun DisplayNameField(displayName: String, setDisplayName: (String) -> Unit) {
     var draft by rememberSaveable { mutableStateOf(displayName) }
-    LaunchedEffect(displayName) { if (PlaybackRules.changedElsewhere(draft, displayName)) draft = displayName }
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(displayName, typing) { draft = PlaybackRules.nameInBox(typing, draft, displayName) }
     OutlinedTextField(
         value = draft,
         onValueChange = { draft = it.take(30); if (draft.isNotBlank()) setDisplayName(draft) },
         label = { Text("Your name") },
         singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-            .onFocusChanged { if (!it.isFocused && draft.isBlank()) draft = displayName },
+        modifier = Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused },
     )
 }

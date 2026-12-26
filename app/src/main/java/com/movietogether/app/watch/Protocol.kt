@@ -69,9 +69,11 @@ data class PlaybackSnapshot(
 object PlaybackRules {
     fun displayName(name: String): String = name.trim().take(30).ifBlank { "Guest" }
 
-    /** The saved name no longer comes from what is being typed: another screen changed it. */
-    fun changedElsewhere(typed: String, saved: String): Boolean =
-        typed.isNotBlank() && typed.trim().take(30) != saved
+    /**
+     * What the name box holds. While someone types, their letters count: the saved name follows a moment
+     * later, and putting it back into the box would swallow the letters typed since.
+     */
+    fun nameInBox(typing: Boolean, typed: String, saved: String): String = if (typing) typed else saved
 
     fun control(current: PlaybackSnapshot, playing: Boolean, actor: String, positionMs: Long): PlaybackSnapshot? {
         if (current.playing == playing) return null
