@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Uses the release build of MovieTogether as a host and as a viewer.
+
+The other phone is played by this script, over the real room protocol. That covers what unit tests
+can't: start-up of the shrunk build, permissions, streaming, chat, staying in step and reconnecting.
+"""
+import http.client
+import json
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+from websockets.datastructures import Headers
+from websockets.http11 import Response
+from websockets.sync.client import connect
+from websockets.sync.server import serve
+
+from emulator import (CheckFailed, OUT, adb, alive, back, install, launch, ok, run, screenshot, sdk, see, shell, tap,
+                      texts, wait_for)
+
+PACKAGE = "com.movietogether.app"
+TOKEN = "pretendhostroomkeypretendhostroomkey"
+MOVIE = f"{OUT}/../movie.mp4"
+SPEECH = f"{OUT}/../speech.wav"
+
+
+def number(clock):
+    parts = [int(p) for p in clock.split(":")]
+    return sum(p * 60 ** i for i, p in enumerate(reversed(parts)))
+
+
+def scroll():
+    shell("input swipe 540 1700 540 700 300")
+    time.sleep(1)
+
+
+def download(url, target):
+    """GitHub's file server is sometimes too busy for a moment."""
+    for pause in (5, 15, 30, 60, 0):
+        try:
+            urllib.request.urlretrieve(url, target)
+            return
+        except OSError as error:
+            if not pause:
+                raise
+            print(f"  {error}, trying again")
+            time.sleep(pause)
+
+
+class Viewer:
+    """A second phone watching the app's room."""
+
+    def __init__(self, token):
+        self.events, self.token = [], token
+        self.socket = connect("ws://127.0.0.1:18787/ws", additional_headers={"Authorization": f"Bearer {token}"})
+        threading.Thread(target=self.listen, daemon=True).start()
+        threading.Thread(target=self.breathe, daemon=True).start()
+
+    def breathe(self):
+        """The app shows it is still there every 5 seconds; the host lets go of a viewer silent for 10."""
+        while not self.last("closed"):
+            try:
+                self.send(type="here")
+            except Exception:
+                return
+            time.sleep(5)
+
+    def listen(self):
+        try:
+            for message in self.socket:
+                self.events.append(json.loads(message))
+        except Exception as error:
+            self.events.append({"type": "closed", "why": str(error)})
+
+    def send(self, **event):
+        self.socket.send(json.dumps(event))
+
+    def last(self, kind):
+        found = [e for e in self.events if e["type"] == kind]
+        return found[-1] if found else {}
+
+
+viewer = None
+
+
+def starts():
+    """release build starts, a name with a space can be typed, and Back stays inside the app"""
+    install(sys.argv[1], PACKAGE)
+    adb("push", MOVIE, "/sdcard/Movies/pretend-movie.mp4")
+    shell("content call --method scan_volume --uri content://media --arg external_primary", check=False)
+    shell(f"am start -W -n {PACKAGE}/.MainActivity")
+    time.sleep(4)
+    alive(PACKAGE)
+    screenshot("1-first-start")
+    shell(f"am force-stop {PACKAGE}")
+    # Android explains full screen once, over the app.
+    shell("settings put secure immersive_mode_confirmations confirmed")
+    for permission in ("POST_NOTIFICATIONS", "ACCESS_LOCAL_NETWORK"):
+        shell(f"pm grant {PACKAGE} android.permission.{permission}", check=False)
+    if sdk() >= 37 and "ACCESS_LOCAL_NETWORK: granted=true" not in shell(f"dumpsys package {PACKAGE}"):
+        raise CheckFailed("local network permission is not requested by the app")
+    launch(PACKAGE, ".MainActivity")
+    see("Create a room")
+    tap("Your name", exact=False)
+    shell("input keyevent KEYCODE_MOVE_END; input text '%sthe%sfirst'")
+    see(" the first")
+    back()
+    screenshot("2-home")
+    tap("Settings", last=True)
+    see("Wait for slow viewers")
+    screenshot("3-settings")
+    scroll()
+    tap("About & updates")
+    time.sleep(3)
+    screenshot("4-updates")
+    back()
+    see("App information")
+    back()
+    see("Create a room")
+
+
+def hosts():
+    """a video from the phone opens a room"""
+    global viewer
+    shell(f"am force-stop {PACKAGE}")
+    launch(PACKAGE, ".MainActivity")
+    tap("Choose movie & host")
+    time.sleep(3)
+    screenshot("5-picker")
+    tap("pretend-movie.mp4", timeout=40)
+    see("Nobody has joined yet", 40)
+    screenshot("6-host")
+    scroll()
+    tap("Viewers on another network")
+    scroll()
+    link = wait_for("the room link", lambda: next((t for t in texts() if "/join/" in t), None))
+    screenshot("7-host-other-network")
+    tap("Viewers on another network")
+    adb("forward", "tcp:18787", "tcp:8787")
+    viewer = Viewer(re.search(r"/join/([\w-]+)", link).group(1))
+    wait_for("the viewer got the room state", lambda: viewer.last("playback"))
+    shell("input swipe 540 700 540 1700 300; input swipe 540 700 540 1700 300")
+    see("1 viewer connected")
+
+
+def streams():
+    """the viewer can download any part of the video"""
+    size = len(open(MOVIE, "rb").read())
+    c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
+    auth = {"Authorization": f"Bearer {viewer.token}"}
+    c.request("GET", "/media", headers={**auth, "Range": f"bytes={size - 10}-"})
+    r = c.getresponse()
+    if (r.status, len(r.read()), r.getheader("Content-Type")) != (206, 10, "video/mp4"):
+        raise CheckFailed(f"range: {r.status} {r.getheaders()}")
+    c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
+    c.request("GET", "/media")
+    if c.getresponse().status != 401:
+        raise CheckFailed("the video is served without an invitation")
+    ok("the end of the file arrives, and nothing without the invitation")
+
+
+def listens():
+    """the host's phone writes subtitles from the movie's own sound, and the viewer gets them"""
+    scroll()
+    tap("Make subtitles from the sound")
+    see("Which language is spoken?")
+    see("40 MB")
+    screenshot("7b-language")
+    tap("Download and make")
+    began = time.time()
+    see("Subtitles made on this phone", 600)
+    print(f"  {time.time() - began:.0f} s for the download and 15 minutes of sound")
+    cues = []
+    for event in viewer.events:
+        if event["type"] == "subtitles":
+            cues = cues[:event["from"]] + event["cues"]
+    print("  the viewer has:", cues)
+    words = " ".join(c[2] for c in cues).lower()
+    if sum(w in words for w in ("one", "zero", "eight", "three")) < 4:  # it mishears the middle
+        raise CheckFailed("the spoken numbers are not in the subtitles")
+    if not 20_000 <= cues[0][0] <= 21_500:
+        raise CheckFailed(f"the first subtitle is not at the time the person starts speaking: {cues[0]}")
+    ok("the words and their times are right, on the other phone too")
+    shell("input swipe 540 700 540 1700 300")
+    time.sleep(1)
+
+
+def stays_connected():
+    """playback and chat keep reaching the viewer"""
+    tap("Play all")
+    wait_for("the viewer hears play", lambda: viewer.last("playback").get("playing"))
+    time.sleep(8)
+    positions = [e["positionMs"] for e in viewer.events if e["type"] == "playback"]
+    if len(positions) < 6 or positions[-1] < 5_000 or viewer.last("closed"):
+        raise CheckFailed(f"the viewer lost the room: {positions} {viewer.last('closed')}")
+    ok(f"{len(positions)} position updates, up to {positions[-1]} ms")
+    screenshot("8-host-playing")
+    viewer.send(type="ping", at=5)
+    wait_for("the host answers the delay question", lambda: viewer.last("pong").get("at") == 5)
+    viewer.send(type="chat", name="Sam", text="hello from Sam")
+    wait_for("Sam's own message is marked as Sam's", lambda: viewer.last("chat").get("mine") is True)
+    tap("Open room chat")
+    see("hello from Sam")
+    tap("Message")
+    shell("input text 'hello%sback'")
+    back()
+    tap("Send message")
+    wait_for("the host's answer reached Sam", lambda: viewer.last("chat").get("text") == "hello back"
+             and viewer.last("chat").get("mine") is False)
+    screenshot("9-chat")
+    back()
+    viewer.send(type="playback_control", name="Sam", playing=False)
+    see("Paused by Sam #1")
+    if viewer.last("closed"):
+        raise CheckFailed("the viewer was dropped")
+
+
+def waits():
+    """the room pauses for a viewer who runs out of video and goes on by itself"""
+    tap("Play all")
+    wait_for("playing", lambda: viewer.last("playback").get("playing"))
+    viewer.send(type="stall", name="Sam", stalled=True)
+    see("Waiting for Sam to catch up")
+    screenshot("10-waiting")
+    viewer.send(type="stall", name="Sam", stalled=False)
+    wait_for("the room went on", lambda: viewer.last("playback").get("playing"))
+    tap("Full screen")
+    time.sleep(2)
+    try:
+        tap("Got it", timeout=3)
+    except CheckFailed:
+        pass  # Not shown.
+    screenshot("11-full-screen")
+    back()
+    see("Pause all")
+    scroll()
+    scroll()
+    tap("End room")
+    see("Create a room")
+    wait_for("the viewer was told", lambda: viewer.last("closed"))
+
+
+class Host:
+    """A pretend host phone. The app joins its room."""
+    position, playing, revision, since = 0.0, False, 1, time.time()
+    sockets, heard, hold, media = [], queue.Queue(), 0.0, 0
+    heard_all = []
+
+    def now(self):
+        return self.position + (time.time() - self.since if self.playing else 0)
+
+    def set(self, playing, position=None):
+        self.position, self.since, self.playing = self.now() if position is None else position, time.time(), playing
+        self.tell()
+
+    def tell(self):
+        self.revision += 1
+        for s in list(self.sockets):
+            try:
+                s.send(json.dumps({"type": "playback", "positionMs": int(self.now() * 1000), "playing": self.playing,
+                                   "revision": self.revision, "changedBy": "", "change": ""}))
+            except Exception:
+                self.sockets.remove(s)
+
+    def say(self, **event):
+        for s in list(self.sockets):
+            s.send(json.dumps(event))
+
+    def clock(self):
+        while True:
+            time.sleep(1)
+            if self.playing:
+                self.tell()
+
+    def request(self, connection, request):
+        if request.headers.get("Authorization") != f"Bearer {TOKEN}":
+            return Response(401, "Unauthorized", Headers(), b"")
+        if request.path != "/media":
+            return None
+        time.sleep(self.hold)
+        self.media += 1
+        data = open(MOVIE, "rb").read()
+        start = int(re.match(r"bytes=(\d+)-", request.headers.get("Range", "bytes=0-")).group(1))
+        return Response(206, "Partial Content", Headers({
+            "Content-Type": "video/mp4", "Accept-Ranges": "bytes", "Content-Length": str(len(data) - start),
+            "Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}", "Connection": "close",
+        }), data[start:])
+
+    def room(self, socket):
+        self.sockets.append(socket)
+        self.tell()
+        for message in socket:
+            event = json.loads(message)
+            self.heard_all.append(event)
+            if event["type"] == "ping":
+                socket.send(json.dumps({"type": "pong", "at": event["at"]}))
+
+    def heard_event(self, **wanted):
+        return any(all(e.get(k) == v for k, v in wanted.items()) for e in self.heard_all)
+
+
+host = Host()
+
+
+def shown_seconds():
+    clocks = [t for t in texts() if re.fullmatch(r"(\d+:)?\d+:\d\d", t)]
+    return number(clocks[0]) if clocks else None
+
+
+def in_step(what, tolerance=2.5):
+    def probe():
+        before = host.now()
+        shown = shown_seconds()
+        return shown is not None and before - tolerance <= shown <= host.now() + tolerance
+    wait_for(what, probe, 40)
+
+
+def joins():
+    """as a viewer, the app follows the host's place, jumps and pauses"""
+    threading.Thread(target=serve(host.room, "0.0.0.0", 8787, process_request=host.request).serve_forever,
+                     daemon=True).start()
+    threading.Thread(target=host.clock, daemon=True).start()
+    host.set(True, 200)
+    shell(f"am start -W -a android.intent.action.VIEW -d 'movietogether://join?host=10.0.2.2&port=8787&key={TOKEN}' {PACKAGE}")
+    see("Playing together", 40)
+    host.say(type="subtitles", **{"from": 0, "cues": [[0, 890_000, "Said on the other phone"]]})
+    see("Said on the other phone")
+    tap("Hide subtitles")
+    see("Show subtitles")
+    if any("Said on" in t for t in texts()):
+        raise CheckFailed("subtitles stay on screen after hiding them")
+    tap("Show subtitles")
+    in_step("the viewer joined at the host's place")
+    screenshot("12-viewer")
+    host.set(True, 60)
+    time.sleep(3)
+    in_step("the viewer followed a jump back")
+    if not host.heard_event(type="ping"):
+        raise CheckFailed("the app never measured the delay")
+    host.set(False)
+    see("Play all")
+    in_step("paused at the same place", 1.5)
+    tap("Play all")
+    wait_for("the host was asked to play", lambda: host.heard_event(type="playback_control", playing=True))
+    host.set(True)
+    see("Pause all")
+
+
+def survives():
+    """a viewer reports running out of video, and comes back after the connection drops"""
+    host.hold = 6
+    host.set(True, 500)
+    wait_for("the app said it ran out of video", lambda: host.heard_event(type="stall", stalled=True))
+    host.hold = 0
+    wait_for("and that it caught up", lambda: host.heard_all[-1].get("type") != "stall" or
+             host.heard_all[-1].get("stalled") is False, 40)
+    count = len(host.sockets)
+    host.sockets[-1].close(1011, "pretend outage")
+    wait_for("the app joined again by itself", lambda: len(host.sockets) > count or
+             (host.sockets and host.sockets[-1].protocol.state.name == "OPEN"), 40)
+    in_step("and is in step again")
+    shell("cmd uimode night yes")
+    time.sleep(3)
+    screenshot("13-dark")
+    shell("cmd uimode night no")
+    time.sleep(2)
+    tap("Leave room", timeout=30)
+    see("Rejoin last room")
+
+
+if __name__ == "__main__":
+    # A person reading numbers: "one zero zero zero one, nine oh two one oh, zero one eight zero three".
+    download("https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav", SPEECH)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=900",
+                    "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
+                    "-movflags", "+faststart", MOVIE], check=True)
+    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, waits])

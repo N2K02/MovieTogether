@@ -15,6 +15,8 @@ android {
     defaultConfig {
         applicationId = "com.movietogether.app"
         minSdk = 26
+        // The speech library is native code: 32-bit x86 phones no longer exist.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersion + appVersionSuffix
@@ -37,21 +39,24 @@ android {
 }
 
 dependencies {
-    implementation("dev.n2k02:theme:0.1.15")
-    implementation("dev.n2k02:updater:0.1.39")
+    implementation("dev.n2k02:theme:0.1.18")
+    implementation("dev.n2k02:updater:0.1.45")
     implementation("androidx.compose.material3:material3:1.6.0-alpha01")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
     implementation("org.nanohttpd:nanohttpd-websocket:2.3.1")
+    // Recognizes speech on the phone, for subtitles (Apache 2.0)
+    implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-database")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.18")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }
 
  

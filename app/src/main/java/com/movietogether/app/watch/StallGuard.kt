@@ -1,0 +1,40 @@
+package com.movietogether.app.watch
+
+/**
+ * Pauses the room for a viewer whose video ran out of data and starts it again once they caught up.
+ *
+ * It learns whom waiting helps: a viewer who keeps stalling has a connection that is simply too slow
+ * for this movie, so after [MAX_WAITS] stalls in [WINDOW_MS] the room stops waiting for them for a while.
+ */
+internal class StallGuard {
+    private val waiting = LinkedHashSet<Int>()
+    private val stalls = HashMap<Int, ArrayDeque<Long>>()
+
+    /** True while the room is paused by this guard and not by a person. */
+    val active: Boolean get() = waiting.isNotEmpty()
+
+    /** @return true when the room should pause for this viewer. */
+    fun stalled(viewer: Int, playing: Boolean, nowMs: Long): Boolean {
+        if (viewer in waiting || (!playing && !active)) return false
+        val recent = stalls.getOrPut(viewer) { ArrayDeque() }
+        while (recent.isNotEmpty() && nowMs - recent.first() > WINDOW_MS) recent.removeFirst()
+        if (recent.size >= MAX_WAITS) return false
+        recent.addLast(nowMs)
+        waiting.add(viewer)
+        return waiting.size == 1
+    }
+
+    /** The viewer caught up or left. @return true when nobody is left to wait for. */
+    fun caughtUp(viewer: Int): Boolean = waiting.remove(viewer) && waiting.isEmpty()
+
+    /** Somebody pressed play or pause, or the wait took too long. @return true if it was waiting. */
+    fun stopWaiting(): Boolean = active.also { waiting.clear() }
+
+    fun reset() { waiting.clear(); stalls.clear() }
+
+    companion object {
+        const val MAX_WAITS = 3
+        const val WINDOW_MS = 180_000L
+        const val LONGEST_WAIT_MS = 20_000L
+    }
+}

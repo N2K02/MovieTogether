@@ -11,33 +11,47 @@ This edition keeps **movie streaming inside the host Android APK**. Firebase Rea
 - **Does not work automatically:** Carrier-grade NAT, changing private IP addresses, or strict firewalls. Firebase codes can point to a new host IP when updated, but cannot create a network path through NAT.
 - **Security:** Plain HTTP/WS links are limited by the guest app to local/private/VPN addresses. Public links must use a valid HTTPS/WSS certificate and reachable reverse proxy. TLS terminates at the proxy, so also protect its connection to the phone with a VPN or trusted local network. There is still no built-in universal relay or automatic NAT traversal.
 
+On **Android 17 or newer**, MovieTogether asks for **local network access** when you first host a room or join one on Wi-Fi, a hotspot or a VPN. Without it Android blocks the connection. If you refused it, use the button shown in the app to open Android settings.
+
 ## How to host
 
 1. Install the same version of the MovieTogether APK on the host phone and guest devices (Android 8.0+).
 2. Connect both devices to the same Wi-Fi network.
-3. In MovieTogether, choose **Create a room** and select a progressive MP4 file (H.264/AAC is recommended). If Firebase is configured, a cloud room code is also registered.
+3. In MovieTogether, choose **Create a room** and pick a video (MP4 with H.264/AAC plays on every phone; MKV and WebM work when the phones support what is inside). If Firebase is configured, a cloud room code is also registered.
 4. When the host server starts, tap **Share invitation**. Send the Firebase room code link (if configured) or the direct app link.
 5. On a guest phone, open the invitation in MovieTogether or paste the invite link into **Join a room**.
-6. Everyone can tap **Pause all** or **Play all**; all devices follow the host-owned state and show who paused/resumed (display names are self-declared). The host can seek ±10 seconds. Use the floating in-app chat button for messages and unread counts. Guest playback uses drift correction, and dropped WebSockets retry with capped backoff; invalid links and TLS trust failures do not retry automatically.
+6. Everyone can tap **Pause all** or **Play all**; all devices follow the host-owned state and show who paused/resumed (display names are self-declared). The host can drag the seek bar or jump 10 seconds, and any phone can go full screen. Use the floating in-app chat button for messages and unread counts. Guest playback uses drift correction, and dropped WebSockets retry with capped backoff; invalid links and TLS trust failures do not retry automatically.
    When playback is active and you minimize MovieTogether, Android 8.0+ enters **Picture-in-Picture** (Android 12+ auto-enter, Android 8–11 minimize callback). The video continues while the active player remains alive. In PiP, player controls are hidden and the shared room state still drives playback. Pausing before minimizing leaves the app in the background instead of forcing PiP.
    When minimized, chat appears through a system **conversation bubble notification** on supported Android 11+ devices, with a regular chat notification as a fallback when system bubbles are disabled. Android 13+ requires notification permission. The app never requests system-wide drawing/overlay access.
 7. Guests can tap **Leave room** and later **Rejoin last room** (or **Forget** the saved invitation); **Quit** closes the app. Hosts tap **End room** or the **Stop sharing** notification action to stop serving the selected file.
 
 For a private/VPN network, the host may enter an optional reachable private IP/port in the room screen. For public DNS, use the **HTTPS/WSS reverse proxy** toggle with the actual hostname and public TLS port (443 by default), and update the Firebase invitation. The embedded phone server itself still listens on plain HTTP/WS TCP **8787**. See [Networking and security](docs/networking-and-security.md) for the required setup.
 
+## What happens by itself
+
+All of it runs on the phones, without any online service. The first two can be switched off in **Settings**.
+
+- **Continue where you left off:** a movie you host opens at the last scene.
+- **Wait for slow viewers:** the room pauses when someone's video runs out of data and goes on once they caught up, for 20 seconds at most. A viewer who stalls three times within three minutes is no longer waited for.
+- **Staying in step:** each viewer measures how long messages take, and closes small gaps by playing up to 6% faster or slower instead of jumping. For larger gaps it jumps, and learns how long this phone needs to start again so the next jump lands in the right place.
+- **Subtitles from the sound:** under the movie, the host taps **Make subtitles from the sound** and picks the language that is spoken. The host's phone listens to the movie and writes the subtitles; everyone in the room sees them, already while the rest is being written, and can hide them on their own phone. No sound leaves the phone. The language is downloaded once (39 to 50 MB), after that it works without internet. **Settings → Make subtitles by itself** does it for every movie you host, unless the battery is below 30% and not charging. Expect mistakes, most of all with music or noise.
+- **Calls and headphones:** a phone call, another player or unplugged headphones pause the room for everyone.
+- **Dropped connections:** the video stays on screen while the viewer reconnects.
+
 ## Architecture
 
 - Jetpack Compose and shared `dev.n2k02:theme` / `dev.n2k02:updater`.
 - Android picture-in-picture and Android conversation notification bubbles; a separate embeddable Compose chat activity lets viewers exchange messages while the PiP video continues.
+- Speech recognition by [Vosk](https://alphacephei.com/vosk/) and its small models (Apache License 2.0), on the host's phone at background priority; viewers receive text over the room's WebSocket.
 - Android foreground `HostService` manages a single locally embedded NanoHTTPD server.
-- The embedded server only exposes the SAF-selected MP4 over authenticated GET/HEAD byte-range requests.
+- The embedded server only exposes the SAF-selected video over authenticated GET/HEAD byte-range requests.
 - The guest uses a Media3 ExoPlayer authenticated HTTP/HTTPS DataSource, with local monotonic-clock target prediction and periodic drift correction.
 - Authenticated WebSocket (or WSS behind TLS reverse proxy) broadcasts host-authoritative playback snapshots, participant pause/resume requests with self-entered names, and text chat. Unexpected disconnects trigger capped retries that are cancelled on Leave/Quit.
 - Rooms use a 256-bit random invitation token. When hosting ends, the room closes and its token is revoked.
 
 ## Limitations
 
-- No transcoding: guests need compatible codecs; the initial format is MP4/H.264/AAC.
+- No transcoding: guests need compatible codecs; MP4 with H.264/AAC is the safest choice.
 - Maximum five concurrent viewer/stream connections.
 - No guarantee the host server stays alive indefinitely after Android enforces foreground-service and power-management rules.
 - PiP and notification bubbles depend on device support, app process lifetime, and user-controlled notification/conversation preferences. Room chat cannot be guaranteed when the guest process is killed; the host already has a dedicated foreground service.

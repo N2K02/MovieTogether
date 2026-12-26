@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -42,6 +43,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LiveUpdater.init(this)
+        RoomRuntime.waitForViewers = RoomPreferences.waitForViewers(this)
         AppLog.init(applicationContext)
         RoomChatBubbleNotifications.initialize(this)
         incomingInvitation.value = intent?.dataString
@@ -107,16 +109,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Android stops showing the permission question after two refusals; settings is then the only way. */
+private fun openAppSettings(context: android.content.Context) {
+    runCatching {
+        context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName)))
+    }
+}
+
 private enum class Screen { HOME, HOST, GUEST, SETTINGS, UPDATES }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Boolean) {
+private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPicture: Boolean) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(Screen.HOME) }
     var joinText by rememberSaveable { mutableStateOf("") }
     var advertisedHost by rememberSaveable { mutableStateOf("") }
     var advertisedPort by rememberSaveable { mutableStateOf("") }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var useSecureProxy by rememberSaveable { mutableStateOf(false) }
     var selectedFileString by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedFile = selectedFileString?.let(Uri::parse)
@@ -160,7 +170,13 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
     val activity = androidx.activity.compose.LocalActivity.current
     val playerState by RoomRuntime.playback.collectAsState()
     val watchOnScreen = (page == Screen.HOST && host.running && selectedFile != null) ||
-        (page == Screen.GUEST && guest.connected && currentGuest != null)
+        (page == Screen.GUEST && (guest.connected || guest.reconnecting) && currentGuest != null)
+    var fullscreenWanted by rememberSaveable { mutableStateOf(false) }
+    if (!watchOnScreen && fullscreenWanted) LaunchedEffect(Unit) { fullscreenWanted = false }
+    val fullscreen = fullscreenWanted && watchOnScreen
+    // Full screen and picture-in-picture both show nothing but the video.
+    val inPictureInPicture = inSystemPictureInPicture || fullscreen
+    FullscreenWindow(activity, fullscreen)
     LaunchedEffect(activity, watchOnScreen, playerState.playing) {
         (activity as? MainActivity)?.configurePictureInPicture(
             watchOnScreen && playerState.playing
@@ -169,6 +185,27 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
     val chatPermissionRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Android may still require the user to allow bubbles in system settings. */ }
+    var localNetworkGranted by remember { mutableStateOf(LocalNetworkAccess.granted(context)) }
+    var localNetworkBlocked by remember { mutableStateOf(false) }
+    val afterLocalNetwork = remember { arrayOfNulls<(Boolean) -> Unit>(1) }
+    val localNetworkRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        localNetworkGranted = LocalNetworkAccess.granted(context)
+        val next = afterLocalNetwork[0]
+        afterLocalNetwork[0] = null
+        next?.invoke(granted)
+    }
+    fun withLocalNetwork(next: (Boolean) -> Unit) {
+        afterLocalNetwork[0] = next
+        localNetworkRequest.launch(LocalNetworkAccess.PERMISSION)
+    }
+    // The user may change the permission in Android settings and come back.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        localNetworkGranted = LocalNetworkAccess.granted(context)
+        if (localNetworkGranted) localNetworkBlocked = false
+        onPauseOrDispose { }
+    }
     val quitCoordinator = remember(context, activity) {
         AppShutdownCoordinator(
             cleanupActions = listOf(
@@ -191,6 +228,14 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
         fun connect(address: RoomAddress) {
             if (!RoomTransportPolicy.mayConnect(address)) {
                 joinError = RoomTransportPolicy.TLS_REQUIRED_MESSAGE
+                return
+            }
+            // Ask before connecting: Android 17 silently blocks local rooms without this permission.
+            if (LocalNetworkAccess.neededToJoin(context, address)) {
+                withLocalNetwork { granted ->
+                    localNetworkBlocked = !granted
+                    if (granted) connect(address) else joinError = LocalNetworkAccess.BLOCKED_MESSAGE
+                }
                 return
             }
             RoomRuntime.leaveRoom()
@@ -223,28 +268,32 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
         }
     }
 
+    fun hostMovie(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val title = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: "Selected movie"
+        RoomRuntime.leaveRoom()
+        showChat = false
+        lastSeenMessageCount = 0
+        HostService.start(context, uri, title)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) {
+            chatPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        selectedFileString = uri.toString()
+        page = Screen.HOST
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val title = runCatching {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }
-            }.getOrNull() ?: "Selected movie"
-            RoomRuntime.leaveRoom()
-            showChat = false
-            lastSeenMessageCount = 0
-            HostService.start(context, uri, title)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED) {
-                chatPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            selectedFileString = uri.toString()
-            page = Screen.HOST
+            // Hosting still starts after a refusal: the room page then explains why viewers cannot connect.
+            if (LocalNetworkAccess.neededToHost(context)) withLocalNetwork { hostMovie(uri) } else hostMovie(uri)
         }
     }
 
@@ -256,7 +305,12 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
         }
     }
     BackHandler(enabled = page == Screen.UPDATES) { page = Screen.SETTINGS }
+    BackHandler(enabled = page == Screen.SETTINGS) {
+        page = if (host.running) Screen.HOST else if (currentGuest != null) Screen.GUEST else Screen.HOME
+    }
+    BackHandler(enabled = fullscreen) { fullscreenWanted = false }
 
+    CompositionLocalProvider(LocalFullscreen provides (fullscreen && !inSystemPictureInPicture)) {
     Scaffold(
         topBar = {
             if (!inPictureInPicture) TopAppBar(
@@ -327,7 +381,7 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(if (inPictureInPicture) PaddingValues(0.dp) else padding)) {
             run {
             Column(
                 if (inPictureInPicture) Modifier.fillMaxSize()
@@ -338,21 +392,11 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
             ) {
             when (page) {
                 Screen.HOME -> {
-                    Icon(Icons.Rounded.Groups, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Watch together", style = MaterialTheme.typography.headlineMedium)
-                    Text("Host a movie from your phone. Everyone installs MovieTogether. No cloud uploads or accounts.")
                     Text(
-                        "On different networks, the host needs a reachable VPN or HTTPS proxy. " +
-                            "A Firebase invite finds the room but does not carry video.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Watch a movie from one phone on several, in step. Everyone needs MovieTogether, no account.",
+                        style = MaterialTheme.typography.bodyLarge,
                     )
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = RoomProfile.setName(context, it) },
-                        label = { Text("Your display name (for playback and chat)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    DisplayNameField(displayName) { displayName = RoomProfile.setName(context, it) }
                     if (currentGuest == null && lastJoinedString != null && !host.running) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { connectInvitation(lastJoinedString!!) }) {
@@ -369,8 +413,8 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Create a room", style = MaterialTheme.typography.titleLarge)
-                            Text("Select an MP4 video stored on this device.")
-                            Button(onClick = { picker.launch(arrayOf("video/mp4")) }) {
+                            Text("Pick a video on this phone. It stays here and is streamed to your guests.")
+                            Button(onClick = { picker.launch(arrayOf("video/*")) }) {
                                 Icon(Icons.Rounded.FolderOpen, null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Choose movie & host")
@@ -387,52 +431,40 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                                 singleLine = true,
                             )
                             if (joinError != null) Text(joinError!!, color = MaterialTheme.colorScheme.error)
+                            if (localNetworkBlocked) OutlinedButton(onClick = { openAppSettings(context) }) {
+                                Text("Open Android settings")
+                            }
                             Button(onClick = { connectInvitation(joinText) }) { Text("Join watch party") }
                         }
                     }
-                    Text(
-                        "Firebase room codes are available when configured. They find a room, but video still needs " +
-                            "a directly reachable host. Carrier NAT and router firewalls may block playback.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                 }
                 Screen.HOST -> {
                     if (host.running) {
+                        if (selectedFile != null) {
+                            WatchPlayer(selectedFile!!, true, null, displayName, inPictureInPicture) { fullscreenWanted = it }
+                        }
                         if (!inPictureInPicture) {
                         Text(host.title, style = MaterialTheme.typography.titleLarge)
-                        Text("Server running · ${host.viewers} connected viewers")
+                        Text(
+                            when (host.viewers) {
+                                0 -> "Nobody has joined yet"
+                                1 -> "1 viewer connected"
+                                else -> "${host.viewers} viewers connected"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (selectedFile != null) HostSubtitles(selectedFile!!)
+                        if (!localNetworkGranted) ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Viewers cannot connect yet", style = MaterialTheme.typography.titleMedium)
+                                Text("Android is blocking local network access for MovieTogether.")
+                                Button(onClick = {
+                                    withLocalNetwork { granted -> if (!granted) openAppSettings(context) }
+                                }) { Text("Allow") }
+                            }
+                        }
                         val address = host.address
                         if (address != null) {
-                            OutlinedTextField(
-                                value = advertisedHost,
-                                onValueChange = { advertisedHost = it.trim() },
-                                label = { Text("Reachable IP or DNS (optional)") },
-                                supportingText = {
-                                    Text("For other networks, use an already reachable VPN endpoint " +
-                                        "or an HTTPS reverse proxy; room codes cannot bypass NAT.")
-                                },
-                                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(
-                                    checked = useSecureProxy,
-                                    onCheckedChange = { useSecureProxy = it },
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("HTTPS / WSS reverse proxy")
-                            }
-                            if (useSecureProxy || advertisedHost.isNotBlank()) {
-                                OutlinedTextField(
-                                    value = advertisedPort,
-                                    onValueChange = {
-                                        advertisedPort = it.filter(Char::isDigit).take(5)
-                                    },
-                                    label = { Text(if (useSecureProxy) "Proxy port (default 443)"
-                                        else "Host port (default 8787)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
                             val port = advertisedPort.toIntOrNull()
                                 ?: if (advertisedPort.isBlank()) {
                                     if (useSecureProxy) 443 else RoomRuntime.PORT
@@ -466,11 +498,6 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                                     color = MaterialTheme.colorScheme.error,
                                     style = MaterialTheme.typography.bodySmall)
                             }
-                            Text("Direct link: ${sharedAddress?.browserUrl ?: "(invalid host)"}", style = MaterialTheme.typography.bodySmall)
-                            Text("Firebase: $cloudStatus", style = MaterialTheme.typography.bodySmall)
-                            if (cloudInvitation != null) {
-                                Text("Cloud invitation: $cloudInvitation", style = MaterialTheme.typography.bodySmall)
-                            }
                             Button(
                                 enabled = (sharedAddress != null &&
                                     RoomTransportPolicy.mayConnect(sharedAddress)) ||
@@ -493,19 +520,58 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                                 Spacer(Modifier.width(8.dp))
                                 Text("Share invitation")
                             }
-                            if (sharedAddress != null && RoomTransportPolicy.mayConnect(sharedAddress) &&
+                            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                                Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Viewers on another network")
+                            }
+                            if (showAdvanced) {
+                            OutlinedTextField(
+                                value = advertisedHost,
+                                onValueChange = { advertisedHost = it.trim() },
+                                label = { Text("Reachable IP or DNS (optional)") },
+                                supportingText = {
+                                    Text("For other networks, use an already reachable VPN endpoint " +
+                                        "or an HTTPS reverse proxy; room codes cannot bypass NAT.")
+                                },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(
+                                    checked = useSecureProxy,
+                                    onCheckedChange = { useSecureProxy = it },
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("HTTPS / WSS reverse proxy")
+                            }
+                            if (useSecureProxy || advertisedHost.isNotBlank()) {
+                                OutlinedTextField(
+                                    value = advertisedPort,
+                                    onValueChange = {
+                                        advertisedPort = it.filter(Char::isDigit).take(5)
+                                    },
+                                    label = { Text(if (useSecureProxy) "Proxy port (default 443)"
+                                        else "Host port (default 8787)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Text("Direct link: ${sharedAddress?.browserUrl ?: "(invalid host)"}", style = MaterialTheme.typography.bodySmall)
+                            Text("Firebase: $cloudStatus", style = MaterialTheme.typography.bodySmall)
+                            if (cloudInvitation != null) {
+                                Text("Cloud invitation: $cloudInvitation", style = MaterialTheme.typography.bodySmall)
+                            }
+                            }
+                            if (showAdvanced && sharedAddress != null && RoomTransportPolicy.mayConnect(sharedAddress) &&
                                 FirebaseRoomDirectory.isAvailable(context)) {
                                 TextButton(onClick = {
                                     FirebaseRoomDirectory.publish(context, sharedAddress, host.title)
-                                }) { Text("Update Firebase invitation to this address") }
+                                }) { Text("Use this address in the room code") }
                             }
                             if (address.host == "127.0.0.1") {
                                 Text("No network IP available. Connect to Wi-Fi first.", color = MaterialTheme.colorScheme.error)
                             }
                         }
-                        }
-                        if (selectedFile != null) {
-                            WatchPlayer(selectedFile!!, true, null, displayName, inPictureInPicture)
                         }
                         if (!inPictureInPicture) OutlinedButton(onClick = {
                             HostService.stop(context)
@@ -525,9 +591,11 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                 }
                 Screen.GUEST -> {
                     if (currentGuest != null) {
-                        if (guest.connected) {
+                        if (guest.connected || guest.reconnecting) {
                             WatchPlayer(Uri.parse(currentGuest!!.mediaUrl), false, currentGuest,
-                                displayName, inPictureInPicture)
+                                displayName, inPictureInPicture) { fullscreenWanted = it }
+                            if (guest.reconnecting && !inPictureInPicture) Text(
+                                guest.error ?: "Reconnecting…", color = MaterialTheme.colorScheme.error)
                         } else if (!inPictureInPicture) {
                             Text(guest.error ?: "Connecting…")
                             Text(
@@ -556,6 +624,25 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 8.dp),
                     )
+                    val watching = remember(context) { PlaybackMemory.of(context) }
+                    var continueMovies by remember { mutableStateOf(watching.enabled) }
+                    var waitForViewers by remember { mutableStateOf(RoomPreferences.waitForViewers(context)) }
+                    SettingSwitch(
+                        Icons.Rounded.History, "Continue where you left off",
+                        "Opens a movie you host at the last scene", continueMovies,
+                    ) { continueMovies = it; watching.enabled = it }
+                    SettingSwitch(
+                        Icons.Rounded.HourglassTop, "Wait for slow viewers",
+                        "Pauses by itself when someone's video stops loading, and goes on once they catch up. " +
+                            "It stops waiting for a connection that keeps failing.", waitForViewers,
+                    ) { waitForViewers = it; RoomPreferences.setWaitForViewers(context, it) }
+                    var autoSubtitles by remember { mutableStateOf(RoomPreferences.autoSubtitles(context)) }
+                    SettingSwitch(
+                        Icons.Rounded.Subtitles, "Make subtitles by itself",
+                        "For every movie you host, on this phone, in a language you downloaded once. " +
+                            "Not when the battery is below ${AutoSubtitles.MIN_BATTERY}%.", autoSubtitles,
+                    ) { autoSubtitles = it; RoomPreferences.setAutoSubtitles(context, it) }
+                    DownloadedLanguages()
                     ListItem(
                         headlineContent = { Text("Hosting and connectivity") },
                         supportingContent = {
@@ -592,7 +679,6 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
                         },
                     )
                     HorizontalDivider(Modifier.padding(top = 8.dp))
-                    
                     ListItem(
                         headlineContent = { Text("About & updates") },
                         supportingContent = { Text(if (updaterState.hasSharedPendingUpdate())
@@ -636,16 +722,48 @@ private fun MovieTogetherApp(incomingInvitation: String?, inPictureInPicture: Bo
             }
         }
     }
+    }
     if (!inPictureInPicture && showChat && ((page == Screen.HOST && host.running) ||
             (page == Screen.GUEST && guest.connected))) {
-        ModalBottomSheet(onDismissRequest = { showChat = false }) {
+        // Fully open: half open, the message box and Send were below the edge of the screen.
+        ModalBottomSheet(
+            onDismissRequest = { showChat = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
             ChatPanel(displayName, { displayName = RoomProfile.setName(context, it) })
         }
     }
 }
 
 @Composable
-internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit) {
+private fun SettingSwitch(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, explanation: String,
+    checked: Boolean, onChange: (Boolean) -> Unit,
+) = ListItem(
+    headlineContent = { Text(title) },
+    supportingContent = { Text(explanation) },
+    leadingContent = { Icon(icon, null) },
+    trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+    modifier = Modifier.toggleable(checked, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onChange),
+)
+
+/** Hides the system bars and turns the phone sideways while the video is full screen. */
+@Composable
+private fun FullscreenWindow(activity: android.app.Activity?, fullscreen: Boolean) {
+    if (activity != null && fullscreen) DisposableEffect(activity) {
+        val bars = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+}
+
+@Composable
+internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit, showTitle: Boolean = true) {
     var draft by remember { mutableStateOf("") }
     val messages by RoomRuntime.messages.collectAsState()
     val scrollState = rememberScrollState()
@@ -654,20 +772,16 @@ internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Room chat", style = MaterialTheme.typography.titleLarge)
-        OutlinedTextField(
-            value = displayName, onValueChange = { setDisplayName(it.take(30)) },
-            label = { Text("Your display name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (showTitle) Text("Room chat", style = MaterialTheme.typography.titleLarge)
+        DisplayNameField(displayName, setDisplayName)
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(scrollState),
+            // Gives way to the keyboard, so the message box stays in view.
+            Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp).verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (messages.isEmpty()) Text("No messages yet")
             messages.takeLast(50).forEach { message ->
-                val isMine = message.sender == PlaybackRules.displayName(displayName)
+                val isMine = message.mine
                 Surface(
                     modifier = Modifier.align(if (isMine) Alignment.End else Alignment.Start)
                         .fillMaxWidth(0.88f),
@@ -676,7 +790,7 @@ internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit) {
                         else MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Column(Modifier.padding(12.dp)) {
-                        Text(message.sender, style = MaterialTheme.typography.labelSmall)
+                        Text(if (isMine) "You" else message.sender, style = MaterialTheme.typography.labelSmall)
                         Text(message.text, style = MaterialTheme.typography.bodyMedium)
                     }
                 }

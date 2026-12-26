@@ -13,9 +13,6 @@ on:
         required: false
         default: ""
 
-permissions:
-  contents: write
-
 concurrency:
   group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.pull_request.number) || 'main' }}
   cancel-in-progress: true
@@ -27,7 +24,13 @@ env:
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -191,6 +194,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed APK to MovieTogether Releases
+        if: github.event_name != 'pull_request' || github.head_ref != 'experimental-dependency-validation-dec-2026'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
