@@ -32,6 +32,10 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+    // The speech library is 10 MB for each kind of phone. Compressed, an update is a third of the
+    // download, and the installed app is smaller too: Android unpacks only the one it needs.
+    packaging { jniLibs { useLegacyPackaging = true } }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
