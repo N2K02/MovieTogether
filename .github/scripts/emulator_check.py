@@ -237,11 +237,23 @@ def stays_connected():
 
 def near_the_end():
     """The host drags the movie to its last seconds. Returns when it is there."""
-    shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", timeout=60)
-    bar = next(n for n in ET.fromstring(shell("cat /sdcard/ui.xml")).iter("node") if n.get("class") == "android.widget.SeekBar")
-    _, top, right, bottom = (int(n) for n in re.findall(r"\d+", bar.get("bounds")))
-    shell(f"input tap {right - 24} {(top + bottom) // 2}")
-    wait_for("the movie is near its end", lambda: viewer.last("playback")["positionMs"] >= LENGTH - 30_000, 20, 0.5)
+    def there():
+        return viewer.last("playback")["positionMs"] >= LENGTH - 30_000
+    for _ in range(5):  # The page can still be moving after the keyboard closed.
+        shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", timeout=60)
+        bar = next(n for n in ET.fromstring(shell("cat /sdcard/ui.xml")).iter("node")
+                   if n.get("class") == "android.widget.SeekBar")
+        left, top, right, bottom = (int(n) for n in re.findall(r"\d+", bar.get("bounds")))
+        y = (top + bottom) // 2
+        shell(f"input swipe {(left + right) // 2} {y} {right - 24} {y} 600")
+        until = time.time() + 5
+        while not there() and time.time() < until:
+            time.sleep(0.3)
+        print(f"  dragged {left}-{right} at {y}: {viewer.last('playback')['positionMs']} ms")
+        if there():
+            break
+    else:
+        raise CheckFailed(f"could not drag the movie near its end: {viewer.last('playback')}")
     if viewer.last("playback")["positionMs"] > LENGTH - 8_000:
         tap("Back 10 seconds")
         wait_for("a little before it", lambda: viewer.last("playback")["positionMs"] <= LENGTH - 8_000, 20, 0.5)
