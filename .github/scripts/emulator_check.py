@@ -239,13 +239,12 @@ def near_the_end():
     """The host drags the movie to its last seconds. Returns when it is there."""
     shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", timeout=60)
     bar = next(n for n in ET.fromstring(shell("cat /sdcard/ui.xml")).iter("node") if n.get("class") == "android.widget.SeekBar")
-    left, top, right, bottom = (int(n) for n in re.findall(r"\d+", bar.get("bounds")))
-    for inset in (18, 26, 34, 12):
-        shell(f"input tap {right - inset} {(top + bottom) // 2}")
-        time.sleep(1)
-        if LENGTH - 30_000 <= viewer.last("playback")["positionMs"] <= LENGTH - 4_000:
-            return
-    raise CheckFailed(f"could not go near the end: {viewer.last('playback')}, bar {left}-{right}")
+    _, top, right, bottom = (int(n) for n in re.findall(r"\d+", bar.get("bounds")))
+    shell(f"input tap {right - 24} {(top + bottom) // 2}")
+    wait_for("the movie is near its end", lambda: viewer.last("playback")["positionMs"] >= LENGTH - 30_000, 20, 0.5)
+    if viewer.last("playback")["positionMs"] > LENGTH - 8_000:
+        tap("Back 10 seconds")
+        wait_for("a little before it", lambda: viewer.last("playback")["positionMs"] <= LENGTH - 8_000, 20, 0.5)
 
 
 def ends_once():
