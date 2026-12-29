@@ -59,4 +59,31 @@ class StallGuardTest {
         assertEquals(90_000L, end.positionMs)
         assertNull(PlaybackRules.finish(end, 90_000))
     }
+
+    @Test fun aMovieThatEndsWhileTheRoomWaitsHasEnded() {
+        val waiting = PlaybackRules.automatic(PlaybackSnapshot(89_000, playing = true, revision = 1), false, 89_900, "Sam")!!
+        val end = PlaybackRules.finish(waiting, 90_000)!!
+        assertFalse(end.playing)
+        assertEquals("finished", end.change)
+        assertNull(end.changedBy)
+        // Sam caught up, or the wait took too long: the movie must not start again.
+        assertNull(PlaybackRules.automatic(end, true, 90_000, null))
+    }
+
+    @Test fun theRoomOnlyTakesBackItsOwnPause() {
+        val paused = PlaybackRules.control(PlaybackSnapshot(5_000, playing = true, revision = 1), false, "Ann", 5_000)!!
+        assertNull(PlaybackRules.automatic(paused, true, 5_000, null))
+        assertNull("a person's pause isn't the end", PlaybackRules.finish(paused, 5_000))
+    }
+
+    @Test fun onlyAPersonStartsTheMovieAgain() {
+        val waiting = PlaybackRules.automatic(PlaybackSnapshot(89_000, playing = true, revision = 1, change = "resumed"), false, 89_900, "Sam")!!
+        val goingOn = PlaybackRules.automatic(waiting, true, 89_900, null)!!
+        assertFalse(PlaybackRules.startsOver(goingOn, ended = true))
+        val end = PlaybackRules.finish(goingOn, 90_000)!!
+        assertFalse(PlaybackRules.startsOver(end, ended = true))
+        val again = PlaybackRules.control(end, true, "Ann", 90_000)!!
+        assertTrue(PlaybackRules.startsOver(again, ended = true))
+        assertFalse("still in the middle", PlaybackRules.startsOver(again, ended = false))
+    }
 }

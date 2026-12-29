@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 from websockets.datastructures import Headers
@@ -28,6 +29,7 @@ PACKAGE = "com.movietogether.app"
 TOKEN = "pretendhostroomkeypretendhostroomkey"
 MOVIE = f"{OUT}/../movie.mp4"
 SPEECH = f"{OUT}/../speech.wav"
+LENGTH = 900_000
 
 
 def number(clock):
@@ -74,7 +76,7 @@ class Viewer:
     def listen(self):
         try:
             for message in self.socket:
-                self.events.append(json.loads(message))
+                self.events.append({**json.loads(message), "heard": time.time()})
         except Exception as error:
             self.events.append({"type": "closed", "why": str(error)})
 
@@ -231,6 +233,59 @@ def stays_connected():
     see("Paused by Sam #1")
     if viewer.last("closed"):
         raise CheckFailed("the viewer was dropped")
+
+
+def near_the_end():
+    """The host drags the movie to its last seconds. Returns when it is there."""
+    def there():
+        return viewer.last("playback")["positionMs"] >= LENGTH - 30_000
+    for _ in range(5):  # The page can still be moving after the keyboard closed.
+        shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", timeout=60)
+        bar = next(n for n in ET.fromstring(shell("cat /sdcard/ui.xml")).iter("node")
+                   if n.get("class") == "android.widget.SeekBar")
+        left, top, right, bottom = (int(n) for n in re.findall(r"\d+", bar.get("bounds")))
+        y = (top + bottom) // 2
+        shell(f"input swipe {(left + right) // 2} {y} {right - 24} {y} 600")
+        until = time.time() + 5
+        while not there() and time.time() < until:
+            time.sleep(0.3)
+        print(f"  dragged {left}-{right} at {y}: {viewer.last('playback')['positionMs']} ms")
+        if there():
+            break
+    else:
+        raise CheckFailed(f"could not drag the movie near its end: {viewer.last('playback')}")
+    if viewer.last("playback")["positionMs"] > LENGTH - 8_000:
+        tap("Back 10 seconds")
+        wait_for("a little before it", lambda: viewer.last("playback")["positionMs"] <= LENGTH - 8_000, 20, 0.5)
+
+
+def ends_once():
+    """a viewer who runs out of video near the end doesn't start the finished movie again; a person does"""
+    for lead in (0.5, 0.1):
+        near_the_end()
+        if not viewer.last("playback")["playing"]:
+            tap("Play all")
+        wait_for("playing", lambda: viewer.last("playback")["playing"])
+        time.sleep(1.5)  # An update from while it plays.
+        now = viewer.last("playback")
+        end = now["heard"] + (LENGTH - now["positionMs"]) / 1000
+        time.sleep(max(0, end - lead - time.time()))
+        seen = len(viewer.events)
+        viewer.send(type="stall", name="Sam", stalled=True)
+        time.sleep(1)
+        viewer.send(type="stall", name="Sam", stalled=False)
+        wait_for("the movie has ended", lambda: viewer.last("playback").get("change") == "finished", 25, 0.3)
+        time.sleep(5)
+        after = [(e["change"], e["playing"], e["positionMs"]) for e in viewer.events[seen:] if e["type"] == "playback"]
+        print("  the room said:", after)
+        if any(place < LENGTH - 60_000 for _, _, place in after) or viewer.last("playback")["playing"]:
+            raise CheckFailed("the finished movie started again by itself")
+        see("The movie has ended")
+        tap("Play all")
+        wait_for("Play starts it from the beginning", lambda: viewer.last("playback")["playing"]
+                 and viewer.last("playback")["positionMs"] < 60_000)
+    tap("Pause all")
+    see("Paused by")
 
 
 def waits():
@@ -393,4 +448,4 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, waits])
+    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits])

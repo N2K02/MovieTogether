@@ -82,7 +82,7 @@ object PlaybackRules {
             playing = playing,
             revision = current.revision + 1,
             changedBy = displayName(actor),
-            change = if (playing) "resumed" else "paused",
+            change = if (playing) RESUMED else "paused",
         )
     }
 
@@ -95,18 +95,26 @@ object PlaybackRules {
 
     /** The room pauses or resumes by itself because a viewer's video ran out of data. */
     fun automatic(current: PlaybackSnapshot, playing: Boolean, positionMs: Long, waitingFor: String?): PlaybackSnapshot? =
-        if (current.playing == playing) null else current.copy(
+        // It only takes back its own pause: a movie that ended or a person's pause stays as it is.
+        if (current.playing == playing || (playing && current.change != WAITING)) null else current.copy(
             positionMs = positionMs.coerceAtLeast(0), playing = playing,
             revision = current.revision + 1, changedBy = waitingFor,
-            change = if (playing) null else "waiting",
+            change = if (playing) null else WAITING,
         )
 
-    /** The movie ran out. Nobody paused it, so nobody is named. */
+    /** The movie ran out, perhaps just as the room paused for someone. Nobody paused it, so nobody is named. */
     fun finish(current: PlaybackSnapshot, positionMs: Long): PlaybackSnapshot? =
-        if (!current.playing) null else current.copy(
+        if (!current.playing && current.change != WAITING) null else current.copy(
             positionMs = positionMs.coerceAtLeast(0), playing = false,
             revision = current.revision + 1, changedBy = null, change = "finished",
         )
+
+    /** Only a person who presses Play after the end starts the movie again; the room never does so by itself. */
+    fun startsOver(current: PlaybackSnapshot, ended: Boolean): Boolean =
+        ended && current.playing && current.change == RESUMED
+
+    private const val WAITING = "waiting"
+    private const val RESUMED = "resumed"
 }
 
 data class ChatEntry(

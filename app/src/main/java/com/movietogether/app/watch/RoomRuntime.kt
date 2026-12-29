@@ -106,7 +106,13 @@ object RoomRuntime {
 
     /** The host's video reached its end: everyone stops there. */
     @Synchronized fun hostFinished(positionMs: Long) {
-        if (host.value.running) PlaybackRules.finish(playback.value, positionMs)?.let(::publishPlayback)
+        if (!host.value.running) return
+        PlaybackRules.finish(playback.value, positionMs)?.let {
+            // Someone may still be catching up. There is nothing left to go on with for them.
+            stallTimeout?.cancel()
+            stallGuard.stopWaiting()
+            publishPlayback(it)
+        }
     }
 
     /** Anyone can request play/pause. Guests send a request; host applies and broadcasts it. */

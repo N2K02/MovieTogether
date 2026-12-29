@@ -161,7 +161,8 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
     LaunchedEffect(player, snapshot.revision) {
         if (snapshot.revision > 0) {
             if (isHost) {
-                if (snapshot.playing && player.playbackState == Player.STATE_ENDED) {
+                // As it is now, not as last drawn: the movie may have ended in between.
+                if (PlaybackRules.startsOver(RoomRuntime.playback.value, player.playbackState == Player.STATE_ENDED)) {
                     jumpTo(0L) // "Play all" after the end starts the movie again.
                 } else if (abs(player.currentPosition - snapshot.positionMs) >= PlaybackSyncPolicy.DRIFT_TOLERANCE_MS) {
                     player.seekTo(snapshot.positionMs)
@@ -217,7 +218,10 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
         }
     }
     if (!isHost) LaunchedEffect(player, playbackState) {
-        if (playbackState == Player.STATE_READY) RoomRuntime.reportStall(false, currentDisplayName)
+        // At the end there is nothing left to load either.
+        if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+            RoomRuntime.reportStall(false, currentDisplayName)
+        }
     }
 
     // A dropped connection to the host fixes itself; a video this phone can't play doesn't.
