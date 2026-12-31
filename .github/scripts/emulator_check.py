@@ -5,6 +5,7 @@ The other phone is played by this script, over the real room protocol. That cove
 can't: start-up of the shrunk build, permissions, streaming, chat, staying in step and reconnecting.
 """
 import http.client
+from reliability import assert_quit, capture_layout, cold_start_baseline, record, late_seek_step
 import json
 import os
 import queue
@@ -119,6 +120,7 @@ def starts():
         shell(f"pm grant {PACKAGE} android.permission.{permission}", check=False)
     if sdk() >= 37 and "ACCESS_LOCAL_NETWORK: granted=true" not in shell(f"dumpsys package {PACKAGE}"):
         raise CheckFailed("local network permission is not requested by the app")
+    cold_start_baseline(shell, PACKAGE, OUT)
     launch(PACKAGE, ".MainActivity")
     see("Create a room")
     tap("Your name", exact=False)
@@ -129,6 +131,19 @@ def starts():
     tap("Settings", last=True)
     see("Wait for slow viewers")
     screenshot("3-settings")
+    shell("cmd uimode night yes; settings put system font_scale 1.3")
+    try:
+        time.sleep(4)
+        see("Wait for slow viewers")
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-settings", ["Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
+        tap("Home", last=True)
+        see("Create a room")
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-home", ["Home", "Settings", "Quit"], ("Home", "MovieTogether"))
+        tap("Settings", last=True)
+        see("Wait for slow viewers")
+    finally:
+        shell("settings put system font_scale 1.0; cmd uimode night no")
+        time.sleep(4)
     scroll()
     tap("About & updates")
     time.sleep(3)
@@ -236,10 +251,18 @@ def stays_connected():
 
 
 def near_the_end():
-    """The host drags the movie to its last seconds. Returns when it is there."""
-    def there():
-        return viewer.last("playback")["positionMs"] >= LENGTH - 30_000
-    for _ in range(5):  # The page can still be moving after the keyboard closed.
+    """The host positions the real player 8–30 s before its end."""
+    # A paused player makes the exact ten-second UI corrections deterministic.
+    if viewer.last("playback")["playing"]:
+        tap("Pause all")
+        wait_for("the host paused", lambda: not viewer.last("playback")["playing"])
+
+    def place():
+        return viewer.last("playback")["positionMs"]
+
+    # The accessible slider bounds include touch padding; a drag need only reach
+    # the final 90 s, then real transport buttons make the precise correction.
+    for _ in range(5):
         shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", timeout=60)
         bar = next(n for n in ET.fromstring(shell("cat /sdcard/ui.xml")).iter("node")
                    if n.get("class") == "android.widget.SeekBar")
@@ -247,16 +270,27 @@ def near_the_end():
         y = (top + bottom) // 2
         shell(f"input swipe {(left + right) // 2} {y} {right - 24} {y} 600")
         until = time.time() + 5
-        while not there() and time.time() < until:
+        while place() < LENGTH - 90_000 and time.time() < until:
             time.sleep(0.3)
-        print(f"  dragged {left}-{right} at {y}: {viewer.last('playback')['positionMs']} ms")
-        if there():
+        print(f"  dragged {left}-{right} at {y}: {place()} ms")
+        if place() >= LENGTH - 90_000:
             break
     else:
         raise CheckFailed(f"could not drag the movie near its end: {viewer.last('playback')}")
-    if viewer.last("playback")["positionMs"] > LENGTH - 8_000:
-        tap("Back 10 seconds")
-        wait_for("a little before it", lambda: viewer.last("playback")["positionMs"] <= LENGTH - 8_000, 20, 0.5)
+
+    for _ in range(9):
+        before = place()
+        direction = late_seek_step(before, LENGTH)
+        if direction == 0:
+            return
+        tap("Forward 10 seconds" if direction > 0 else "Back 10 seconds")
+        wait_for("ten-second correction reached the viewer",
+                 lambda: not viewer.last("playback")["playing"] and
+                 8_000 <= (place() - before) * direction <= 12_000, 20, 0.3)
+        print(f"  corrected {before} to {place()} ms")
+    if late_seek_step(place(), LENGTH) != 0:
+        raise CheckFailed(f"could not position the movie 8–30 seconds before its end: {viewer.last('playback')}")
+
 
 
 def ends_once():
@@ -381,11 +415,15 @@ def shown_seconds():
 
 
 def in_step(what, tolerance=2.5):
+    samples = []
     def probe():
         before = host.now()
         shown = shown_seconds()
-        return shown is not None and before - tolerance <= shown <= host.now() + tolerance
+        after = host.now()
+        samples.append({"host_before_s": before, "viewer_s": shown, "host_after_s": after})
+        return shown is not None and before - tolerance <= shown <= after + tolerance
     wait_for(what, probe, 40)
+    record(OUT, "sync-" + re.sub(r"[^a-z0-9]+", "-", what.lower()), {"samples": samples, "tolerance_s": tolerance})
 
 
 def joins():
@@ -441,6 +479,16 @@ def survives():
     see("Rejoin last room")
 
 
+def quits():
+    """Quit from a new live hosted room closes the viewer and service, without force-stopping."""
+    hosts()
+    tap("Play all")
+    wait_for("the fresh room is playing", lambda: viewer.last("playback").get("playing"))
+    tap("Quit", last=True)
+    wait_for("the viewer was told the room closed", lambda: viewer.last("closed"))
+    assert_quit(shell, PACKAGE, ("HostService",))
+
+
 if __name__ == "__main__":
     # A person reading numbers: "one zero zero zero one, nine oh two one oh, zero one eight zero three".
     download("https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav", SPEECH)
@@ -448,4 +496,4 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits])
+    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits], final_check=quits)
