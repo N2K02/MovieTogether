@@ -23,7 +23,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.9.4'
-      - uses: ./.github/actions/setup-rust
       - name: Test, lint and assemble release APK without distribution signing
         env:
           N2K02_PACKAGES_TOKEN: ${{ secrets.N2K02_PACKAGES_TOKEN }}

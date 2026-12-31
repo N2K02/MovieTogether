@@ -5,5 +5,4 @@
 -keep class org.vosk.** { *; }
 -dontwarn java.awt.**
 
-# Native Rust function is resolved by its JVM class and method names.
--keep class com.movietogether.app.watch.RustHttpRange { native <methods>; }
+# The shared ARNE LAN AAR supplies its own native consumer keep rule.
