@@ -11,6 +11,7 @@ val appVersionSuffix = (findProperty("appVersionSuffix") as String?) ?: ""
 android {
     namespace = "com.movietogether.app"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.movietogether.app"
@@ -121,4 +122,37 @@ val verifyComposeMaterial3RuntimeAbi = tasks.register("verifyComposeMaterial3Run
 }
 tasks.matching { it.name == "preBuild" || it.name == "check" }.configureEach {
     dependsOn(verifyComposeMaterial3RuntimeAbi)
+}
+
+
+// Rust byte-range parsing is compiled for the same three ABIs as the existing native speech
+// library. The generated .so directories are build outputs, never checked into Git.
+val rangeRustRoot = rootProject.file("rust/http-range")
+val rangeRustOutput = layout.buildDirectory.dir("generated/rust/http-range/jniLibs")
+val buildRustRange = tasks.register<Exec>("buildRustRange") {
+    inputs.files(fileTree(rangeRustRoot) {
+        include("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src/**", "build-android.py")
+    })
+    outputs.dir(rangeRustOutput)
+    commandLine("python3", rangeRustRoot.resolve("build-android.py"), rangeRustOutput.get().asFile)
+}
+// AGP 9.5.3 sourceSets requires a concrete File, not a Directory provider.
+android.sourceSets.getByName("main").jniLibs.srcDir(rangeRustOutput.get().asFile)
+tasks.matching {
+    it.name == "preBuild" || it.name.endsWith("JniLibFolders") || it.name.endsWith("NativeLibs")
+}.configureEach { dependsOn(buildRustRange) }
+
+// Real host JVM/JNI tests compare against the unchanged Kotlin fallback. They do not silently
+// skip just because the Android library can't be loaded on a desktop.
+val rangeHostOutput = layout.buildDirectory.dir("generated/rust/http-range/host")
+val buildRustRangeHost = tasks.register<Exec>("buildRustRangeHost") {
+    inputs.files(fileTree(rangeRustRoot) { include("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src/**") })
+    outputs.dir(rangeHostOutput)
+    workingDir(rangeRustRoot)
+    commandLine("cargo", "build", "--locked", "--release", "--target-dir", rangeHostOutput.get().asFile)
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildRustRangeHost)
+    systemProperty("java.library.path", rangeHostOutput.get().asFile.resolve("release").absolutePath)
+    testLogging.showStandardStreams = true
 }

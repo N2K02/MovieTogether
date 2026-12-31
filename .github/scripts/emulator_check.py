@@ -5,6 +5,7 @@ The other phone is played by this script, over the real room protocol. That cove
 can't: start-up of the shrunk build, permissions, streaming, chat, staying in step and reconnecting.
 """
 import http.client
+from rust_range_benchmark import stable_apk, compare_http, verify_reference_version
 from reliability import assert_quit, capture_layout, cold_start_baseline, record, late_seek_step
 import json
 import os
@@ -23,7 +24,7 @@ from websockets.http11 import Response
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
-from emulator import (CheckFailed, OUT, adb, alive, back, install, launch, ok, run, screenshot, sdk, see, shell, tap,
+from emulator import (CheckFailed, OUT, adb, alive, back, become_root, install, launch, ok, run, screenshot, sdk, see, shell, tap,
                       texts, wait_for)
 
 PACKAGE = "com.movietogether.app"
@@ -178,21 +179,69 @@ def hosts():
     see("1 viewer connected")
 
 
-def streams():
+def streams(require_native=True):
     """the viewer can download any part of the video"""
     size = len(open(MOVIE, "rb").read())
-    c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
     auth = {"Authorization": f"Bearer {viewer.token}"}
-    c.request("GET", "/media", headers={**auth, "Range": f"bytes={size - 10}-"})
-    r = c.getresponse()
-    if (r.status, len(r.read()), r.getheader("Content-Type")) != (206, 10, "video/mp4"):
-        raise CheckFailed(f"range: {r.status} {r.getheaders()}")
-    c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
-    c.request("GET", "/media")
-    if c.getresponse().status != 401:
-        raise CheckFailed("the video is served without an invitation")
-    ok("the end of the file arrives, and nothing without the invitation")
+    def request(range_value=None, authorized=True):
+        with_headers = dict(auth) if authorized else {}
+        if range_value is not None:
+            with_headers["Range"] = range_value
+        c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
+        try:
+            c.request("GET", "/media", headers=with_headers)
+            r = c.getresponse()
+            return r.status, r.getheader("Content-Range"), r.getheader("Content-Type"), r.read()
+        finally:
+            c.close()
 
+    with open(MOVIE, "rb") as source:
+        for header, start, end in [(f"bytes={size - 10}-", size - 10, size - 1),
+                                   ("bytes=-10", size - 10, size - 1),
+                                   ("bytes=25-35", 25, 35),
+                                   (f"bytes={size - 5}-{size + 50}", size - 5, size - 1)]:
+            source.seek(start)
+            want = source.read(end - start + 1)
+            actual = request(header)
+            if actual != (206, f"bytes {start}-{end}/{size}", "video/mp4", want):
+                raise CheckFailed(f"incorrect Range response: {header}, {actual[:3]}")
+    for header in (f"bytes={size}-", "bytes=3-2", "bytes=0-1,3-5", "bytes=0-9223372036854775808"):
+        status, content_range, _, body = request(header)
+        if (status, content_range, body) != (416, f"bytes */{size}", b""):
+            raise CheckFailed(f"invalid Range response: {header}, {status}, {content_range}")
+    if request("bytes=0-1", authorized=False)[0] != 401:
+        raise CheckFailed("the video is served without an invitation")
+    if require_native and "native range parser used" not in adb("logcat", "-d", "-s", "RustHttpRange:I", "*:S"):
+        raise CheckFailed("release build did not execute the Rust native range parser")
+    ok("exact range bytes, invalid ranges and authorization verified")
+    with open(MOVIE, "rb") as source:
+        sample = source.read(300_000)
+    compare_http(shell, OUT, PACKAGE, 18787, "/media", auth, sample,
+                 "candidate" if require_native else "stable")
+    if require_native:
+        ok("actual Rust JNI range parsing verified")
+
+
+def stable_reference():
+    """Install and actually start the published signed stable; run the same HTTP workload."""
+    apk = stable_apk("MovieTogether", sys.argv[1], OUT)
+    become_root()
+    install(apk, PACKAGE)
+    verify_reference_version(shell, PACKAGE, OUT)
+    shell("settings put secure immersive_mode_confirmations confirmed")
+    adb("push", MOVIE, "/sdcard/Movies/pretend-movie.mp4")
+    shell("content call --method scan_volume --uri content://media --arg external_primary", check=False)
+    for permission in ("POST_NOTIFICATIONS", "ACCESS_LOCAL_NETWORK"):
+        shell(f"pm grant {PACKAGE} android.permission.{permission}", check=False)
+    launch(PACKAGE, ".MainActivity")
+    see("Create a room")
+    hosts()
+    streams(require_native=False)
+    tap("Quit", last=True)
+    wait_for("reference viewer disconnected", lambda: viewer.last("closed"))
+    assert_quit(shell, PACKAGE, ("HostService",))
+    ok("published signed stable started and served synthetic media")
+    launch(PACKAGE, ".MainActivity")
 
 def listens():
     """the host's phone writes subtitles from the movie's own sound, and the viewer gets them"""
@@ -496,4 +545,4 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits], final_check=quits)
+    run(PACKAGE, [stable_reference, starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits], final_check=quits)
