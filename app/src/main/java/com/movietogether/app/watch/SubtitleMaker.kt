@@ -20,6 +20,7 @@ internal class SubtitleMaker(private val context: Context) {
     /** Hands on what is said as soon as it is recognized, so the start can be read while the rest follows. */
     fun listen(video: Uri, model: File, cancelled: () -> Boolean, progress: (Float) -> Unit, heard: (List<SpokenWord>) -> Unit) {
         LibVosk.setLogLevel(LogLevel.WARNINGS)
+        if (cancelled()) throw InterruptedException()
         Model(model.path).use { loaded ->
             Recognizer(loaded, SpeechAudio.RATE.toFloat()).use { recognizer ->
                 recognizer.setWords(true)
@@ -29,12 +30,7 @@ internal class SubtitleMaker(private val context: Context) {
                     if (count > 0 && recognizer.acceptWaveForm(samples, count)) heard(SpokenSubtitles.words(recognizer.result))
                 }
                 readAudio(video, cancelled, progress) { startMs, samples ->
-                    var silence = clock.silenceBefore(startMs)
-                    while (silence > 0) {
-                        val n = minOf(silence, SpeechAudio.RATE)
-                        feed(ShortArray(n), n)
-                        silence -= n
-                    }
+                    clock.feedSilenceBefore(startMs, cancelled, ::feed)
                     feed(samples, samples.size)
                 }
                 heard(SpokenSubtitles.words(recognizer.finalResult))
@@ -59,6 +55,7 @@ internal class SubtitleMaker(private val context: Context) {
 
             val info = MediaCodec.BufferInfo()
             var audio: SpeechAudio? = null
+            var loggedNative = false
             var float = false
             var channels = 1
             var sent = false
@@ -94,7 +91,12 @@ internal class SubtitleMaker(private val context: Context) {
                             val f = data.asFloatBuffer()
                             ShortArray(f.remaining()) { (f.get() * 32_767f).coerceIn(-32_768f, 32_767f).toInt().toShort() }
                         } else ShortArray(info.size / 2).also { data.asShortBuffer().get(it) }
-                        use(info.presentationTimeUs / 1_000, audio!!.convert(samples))
+                        val converted = audio!!.convert(samples)
+                        if (!loggedNative && audio.usedNative) {
+                            loggedNative = true
+                            android.util.Log.i("SpeechPcm", "actual Rust integer PCM resampler used")
+                        }
+                        use(info.presentationTimeUs / 1_000, converted)
                         if (durationUs > 0) progress((info.presentationTimeUs.toFloat() / durationUs).coerceIn(0f, 1f))
                     }
                     decoder.releaseOutputBuffer(ready, false)

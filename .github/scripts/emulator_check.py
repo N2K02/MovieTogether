@@ -148,9 +148,20 @@ def starts():
     scroll()
     tap("About & updates")
     time.sleep(3)
+    # The settings scroll position can carry over when the update screen is
+    # opened. Check actual shared updater content, not only a screenshot.
+    shell("input swipe 540 500 540 1700 300")
+    see("Installed", 30)
+    # The throwaway release assembled for this smoke has exact manifest 1.0/10.
+    see("1.0 (build 10)", 30)
+    if "Experimental updates" not in texts():
+        scroll()
+    see("Experimental updates", 30)
     screenshot("4-updates")
     back()
-    see("App information")
+    # "App information" may be clipped above the restored scroll position.
+    # This real settings control and the next Back prove the navigation.
+    see("Wait for slow viewers", 30)
     back()
     see("Create a room")
 
@@ -253,6 +264,9 @@ def listens():
     tap("Download and make")
     began = time.time()
     see("Subtitles made on this phone", 600)
+    if "actual Rust integer PCM resampler used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("release subtitle recognition did not execute Rust PCM conversion")
+    ok("actual Rust PCM conversion while recognizing speech verified")
     print(f"  {time.time() - began:.0f} s for the download and 15 minutes of sound")
     cues = []
     for event in viewer.events:
