@@ -5,6 +5,7 @@ The other phone is played by this script, over the real room protocol. That cove
 can't: start-up of the shrunk build, permissions, streaming, chat, staying in step and reconnecting.
 """
 import http.client
+from reliability import assert_quit, capture_layout, cold_start_baseline, record
 import json
 import os
 import queue
@@ -119,6 +120,7 @@ def starts():
         shell(f"pm grant {PACKAGE} android.permission.{permission}", check=False)
     if sdk() >= 37 and "ACCESS_LOCAL_NETWORK: granted=true" not in shell(f"dumpsys package {PACKAGE}"):
         raise CheckFailed("local network permission is not requested by the app")
+    cold_start_baseline(shell, PACKAGE, OUT)
     launch(PACKAGE, ".MainActivity")
     see("Create a room")
     tap("Your name", exact=False)
@@ -129,6 +131,19 @@ def starts():
     tap("Settings", last=True)
     see("Wait for slow viewers")
     screenshot("3-settings")
+    shell("cmd uimode night yes; settings put system font_scale 1.3")
+    try:
+        time.sleep(4)
+        see("Wait for slow viewers")
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-settings", ["Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
+        tap("Home", last=True)
+        see("Create a room")
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-home", ["Home", "Settings", "Quit"], ("Home", "MovieTogether"))
+        tap("Settings", last=True)
+        see("Wait for slow viewers")
+    finally:
+        shell("settings put system font_scale 1.0; cmd uimode night no")
+        time.sleep(4)
     scroll()
     tap("About & updates")
     time.sleep(3)
@@ -381,11 +396,15 @@ def shown_seconds():
 
 
 def in_step(what, tolerance=2.5):
+    samples = []
     def probe():
         before = host.now()
         shown = shown_seconds()
-        return shown is not None and before - tolerance <= shown <= host.now() + tolerance
+        after = host.now()
+        samples.append({"host_before_s": before, "viewer_s": shown, "host_after_s": after})
+        return shown is not None and before - tolerance <= shown <= after + tolerance
     wait_for(what, probe, 40)
+    record(OUT, "sync-" + re.sub(r"[^a-z0-9]+", "-", what.lower()), {"samples": samples, "tolerance_s": tolerance})
 
 
 def joins():
@@ -441,6 +460,16 @@ def survives():
     see("Rejoin last room")
 
 
+def quits():
+    """Quit from a new live hosted room closes the viewer and service, without force-stopping."""
+    hosts()
+    tap("Play all")
+    wait_for("the fresh room is playing", lambda: viewer.last("playback").get("playing"))
+    tap("Quit", last=True)
+    wait_for("the viewer was told the room closed", lambda: viewer.last("closed"))
+    assert_quit(shell, PACKAGE, ("HostService",))
+
+
 if __name__ == "__main__":
     # A person reading numbers: "one zero zero zero one, nine oh two one oh, zero one eight zero three".
     download("https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav", SPEECH)
@@ -448,4 +477,4 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits])
+    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits], final_check=quits)
