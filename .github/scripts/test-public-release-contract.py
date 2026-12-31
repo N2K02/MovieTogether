@@ -2,6 +2,8 @@
 """Guard the public release contract without Android builds or credentials."""
 from pathlib import Path
 import re
+import os
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,6 +62,42 @@ class PublicReleaseContract(unittest.TestCase):
             "        if: github.event_name != 'pull_request' || github.head_ref != 'experimental-dependency-validation-dec-2026'",
             build,
         )
+
+    def test_visible_pr_version_is_not_the_legacy_run_number(self):
+        # Simulate a new standardized release sequence .1 on internal GitHub run 193.
+        # No GitHub/network/private signing material is used.
+        env = {**os.environ, "APP": "MovieTogether", "GITHUB_EVENT_NAME": "pull_request",
+               "GITHUB_RUN_NUMBER": "193", "BUILD_VARIANT": "Debug", "VERSION": "4.8",
+               "VERSION_SUFFIX": "-experimental.1", "VERSION_CODE": "100193",
+               "APK_NAME": "MovieTogether-4.8-experimental.1",
+               "EXPERIMENTAL_TITLE": "MovieTogether 4.8-experimental.1"}
+        script = ROOT / ".github/scripts/release-version-contract.sh"
+        def call(*args, environment=env):
+            return subprocess.run(["bash", str(script), *args], env=environment,
+                                  capture_output=True, text=True)
+        self.assertEqual(call("expected").stdout.strip(), "4.8-experimental.1-debug")
+        good = "package: name='com.movietogether.app' versionCode='100193' versionName='4.8-experimental.1-debug'"
+        self.assertEqual(call("verify", good).returncode, 0)
+        self.assertNotEqual(call("verify", good.replace("experimental.1-debug", "experimental.193-debug")).returncode, 0)
+        self.assertNotEqual(call("verify", good.replace("100193", "100192")).returncode, 0)
+        self.assertNotEqual(call("expected", environment={**env, "VERSION_SUFFIX": ""}).returncode, 0)
+        self.assertNotEqual(call("expected", environment={**env, "APK_NAME": "MovieTogether-4.8-experimental.193"}).returncode, 0)
+        self.assertNotEqual(call("expected", environment={**env, "EXPERIMENTAL_TITLE": "MovieTogether 4.8-experimental.193"}).returncode, 0)
+        stable = {**env, "GITHUB_EVENT_NAME": "push", "BUILD_VARIANT": "Release",
+                  "VERSION": "4.7", "VERSION_SUFFIX": "", "VERSION_CODE": "100192",
+                  "APK_NAME": "MovieTogether-4.7"}
+        self.assertEqual(call("expected", environment=stable).stdout.strip(), "4.7")
+        self.assertEqual(call("verify", "package: name='com.movietogether.app' versionCode='100192' versionName='4.7'",
+                              environment=stable).returncode, 0)
+        self.assertNotEqual(call("expected", environment={**stable, "VERSION_SUFFIX": "-experimental.1"}).returncode, 0)
+        build = (ROOT / ".github/workflows/build.yml").read_text()
+        signing = build.split("- name: Build and sign APK", 1)[1].split("- name: Upload signed APK", 1)[0]
+        self.assertNotIn("GITHUB_RUN_NUMBER", signing.split("# experimental_naming.py", 1)[1].split("VERSION_SUFFIX=", 1)[1])
+        self.assertIn('-PappVersionSuffix="$VERSION_SUFFIX"', signing)
+        self.assertIn("release-version-contract.sh verify", signing)
+        # The existing updater routes and monotonic versionCode source remain untouched.
+        self.assertIn('tag="experimental-pr-$PR_NUMBER-run-$GITHUB_RUN_NUMBER"', build)
+        self.assertIn('VERSION_CODE=$(python3 .github/scripts/version_code.py', build)
 
     def test_both_channels_keep_real_version_metadata(self):
         workflows = [p.read_text() for p in (ROOT / '.github/workflows').glob('*.yml')]
