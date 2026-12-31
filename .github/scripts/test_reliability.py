@@ -1,7 +1,7 @@
 import unittest
 import struct
 from unittest.mock import patch
-from reliability import assert_quit
+from reliability import assert_quit, late_seek_step
 from reliability import parse_pss, parse_start, validate_layout, service_records
 
 
@@ -47,3 +47,23 @@ class ReliabilityTests(unittest.TestCase):
         with patch("reliability.time.sleep"):
             with self.assertRaisesRegex(AssertionError, "did not stay stopped"):
                 assert_quit(shell, "app", ("PlaybackService",))
+
+
+    def test_end_race_window_correction_from_actual_failed_drag_positions(self):
+        duration = 900_000
+        for initial in (832485, 852152, 852017, 854976, 862542, 895000, 900000, 810000):
+            position = initial
+            for _ in range(9):
+                step = late_seek_step(position, duration)
+                if step == 0:
+                    break
+                position += step * 10_000
+            self.assertEqual(late_seek_step(position, duration), 0)
+            self.assertGreaterEqual(position, duration - 30_000)
+            self.assertLessEqual(position, duration - 8_000)
+
+    def test_end_race_window_boundaries(self):
+        self.assertEqual(late_seek_step(869999, 900000), 1)
+        self.assertEqual(late_seek_step(870000, 900000), 0)
+        self.assertEqual(late_seek_step(892000, 900000), 0)
+        self.assertEqual(late_seek_step(892001, 900000), -1)

@@ -98,3 +98,13 @@ def assert_quit(shell, package, names, extra=lambda: True, settle=12):
         time.sleep(2)
         if not stopped():
             raise AssertionError("Quit did not stay stopped")
+
+
+def late_seek_step(position_ms, duration_ms):
+    """UI correction direction for the unchanged 8–30 second end-race window."""
+    remaining = duration_ms - position_ms
+    if remaining > 30_000:
+        return 1
+    if remaining < 8_000:
+        return -1
+    return 0

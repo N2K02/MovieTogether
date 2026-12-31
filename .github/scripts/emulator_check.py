@@ -5,7 +5,7 @@ The other phone is played by this script, over the real room protocol. That cove
 can't: start-up of the shrunk build, permissions, streaming, chat, staying in step and reconnecting.
 """
 import http.client
-from reliability import assert_quit, capture_layout, cold_start_baseline, record
+from reliability import assert_quit, capture_layout, cold_start_baseline, record, late_seek_step
 import json
 import os
 import queue
@@ -251,10 +251,18 @@ def stays_connected():
 
 
 def near_the_end():
-    """The host drags the movie to its last seconds. Returns when it is there."""
-    def there():
-        return viewer.last("playback")["positionMs"] >= LENGTH - 30_000
-    for _ in range(5):  # The page can still be moving after the keyboard closed.
+    """The host positions the real player 8–30 s before its end."""
+    # A paused player makes the exact ten-second UI corrections deterministic.
+    if viewer.last("playback")["playing"]:
+        tap("Pause all")
+        wait_for("the host paused", lambda: not viewer.last("playback")["playing"])
+
+    def place():
+        return viewer.last("playback")["positionMs"]
+
+    # The accessible slider bounds include touch padding; a drag need only reach
+    # the final 90 s, then real transport buttons make the precise correction.
+    for _ in range(5):
         shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", timeout=60)
         bar = next(n for n in ET.fromstring(shell("cat /sdcard/ui.xml")).iter("node")
                    if n.get("class") == "android.widget.SeekBar")
@@ -262,16 +270,27 @@ def near_the_end():
         y = (top + bottom) // 2
         shell(f"input swipe {(left + right) // 2} {y} {right - 24} {y} 600")
         until = time.time() + 5
-        while not there() and time.time() < until:
+        while place() < LENGTH - 90_000 and time.time() < until:
             time.sleep(0.3)
-        print(f"  dragged {left}-{right} at {y}: {viewer.last('playback')['positionMs']} ms")
-        if there():
+        print(f"  dragged {left}-{right} at {y}: {place()} ms")
+        if place() >= LENGTH - 90_000:
             break
     else:
         raise CheckFailed(f"could not drag the movie near its end: {viewer.last('playback')}")
-    if viewer.last("playback")["positionMs"] > LENGTH - 8_000:
-        tap("Back 10 seconds")
-        wait_for("a little before it", lambda: viewer.last("playback")["positionMs"] <= LENGTH - 8_000, 20, 0.5)
+
+    for _ in range(9):
+        before = place()
+        direction = late_seek_step(before, LENGTH)
+        if direction == 0:
+            return
+        tap("Forward 10 seconds" if direction > 0 else "Back 10 seconds")
+        wait_for("ten-second correction reached the viewer",
+                 lambda: not viewer.last("playback")["playing"] and
+                 8_000 <= (place() - before) * direction <= 12_000, 20, 0.3)
+        print(f"  corrected {before} to {place()} ms")
+    if late_seek_step(place(), LENGTH) != 0:
+        raise CheckFailed(f"could not position the movie 8–30 seconds before its end: {viewer.last('playback')}")
+
 
 
 def ends_once():
