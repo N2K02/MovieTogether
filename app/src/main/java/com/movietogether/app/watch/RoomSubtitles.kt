@@ -136,7 +136,7 @@ object RoomSubtitles {
                     synchronized(this) { if (!cancelled.get()) publish(SpokenSubtitles.cues(words).dropLast(1)) }
                 }
             }
-            val cues = SpokenSubtitles.cues(words)
+            val cues = SpokenSubtitles.cues(words, onNative = { Log.i("SpeechPcm", "actual Rust subtitle segmentation used") })
             synchronized(this) {
                 if (cancelled.get()) return
                 publish(cues)

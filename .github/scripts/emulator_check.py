@@ -267,6 +267,9 @@ def listens():
     if "actual Rust integer PCM resampler used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
         raise CheckFailed("release subtitle recognition did not execute Rust PCM conversion")
     ok("actual Rust PCM conversion while recognizing speech verified")
+    if "actual Rust subtitle segmentation used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("release subtitle recognition did not execute Rust subtitle segmentation")
+    ok("actual Rust word-to-cue segmentation verified")
     print(f"  {time.time() - began:.0f} s for the download and 15 minutes of sound")
     cues = []
     for event in viewer.events:
