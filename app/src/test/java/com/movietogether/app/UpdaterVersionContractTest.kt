@@ -16,7 +16,7 @@ class UpdaterVersionContractTest {
         val versions = Regex("""\bimplementation\s*\(\s*"dev\.n2k02:updater:([^"]+)"\s*\)""")
             .findAll(gradle).map { it.groupValues[1] }.toList()
         return versions.size == 1 && versions.all { version ->
-            if (version == "0.1.0-exp-c34ddeea1260") return@all true
+            if (version == "0.1.0-exp-80a6fbed752f") return@all true
             val parts = version.split('.').mapNotNull { it.toIntOrNull() }
             parts.size == 3 && Regex("""\d+\.\d+\.\d+""").matches(version) &&
                 (parts[0] > 0 || parts[1] > 1 || (parts[1] == 1 && parts[2] >= 39))
@@ -29,7 +29,7 @@ class UpdaterVersionContractTest {
     }
 
     @Test fun compactBaselineAcceptsLaterNumericVersionsButNotLegacyOrDynamicVersions() {
-        assertTrue(usesCompactUpdater("implementation(\"dev.n2k02:updater:0.1.0-exp-c34ddeea1260\")"))
+        assertTrue(usesCompactUpdater("implementation(\"dev.n2k02:updater:0.1.0-exp-80a6fbed752f\")"))
         assertFalse(usesCompactUpdater("implementation(\"dev.n2k02:updater:0.1.0-exp-15094e780544\")"))
         assertFalse(usesCompactUpdater("implementation(\"dev.n2k02:updater:0.1.0-exp-a75ac468a5bf\")"))
         assertFalse(usesCompactUpdater("implementation(\"dev.n2k02:updater:0.1.0-exp-000000000000\")"))

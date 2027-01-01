@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same light window as before; dark window is selected by Android night mode. -->
+    <style name="Theme.MovieTogether" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
