@@ -36,6 +36,7 @@ class ChatBubbleActivity : ComponentActivity() {
                     onDispose { profile.unregisterOnSharedPreferenceChangeListener(listener) }
                 }
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
                         TopAppBar(
                             title = { Text("MovieTogether chat") },

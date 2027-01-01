@@ -20,6 +20,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.movietogether.app.RoomPreferences
+import dev.n2k02.theme.N2K02SettingsRow
+import dev.n2k02.theme.N2K02SettingsDivider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -122,15 +124,20 @@ internal fun DownloadedLanguages() {
     val models = remember { SpeechModels(context) }
     var ready by remember { mutableStateOf(SpeechLanguage.entries.filter(models::ready)) }
     ready.forEach { language ->
-        ListItem(
-            headlineContent = { Text(language.label) },
-            supportingContent = { Text("Downloaded for subtitles") },
-            trailingContent = {
-                TextButton(onClick = {
-                    models.remove(language)
-                    ready = SpeechLanguage.entries.filter(models::ready)
-                }) { Text("Remove") }
-            },
+        N2K02SettingsDivider()
+        N2K02SettingsRow(
+            title = language.label,
+            subtitle = "Downloaded for subtitles",
+            icon = Icons.Rounded.Subtitles,
+            showChevron = false,
         )
+        // An independent action, outside the informational row's semantics.
+        Row(Modifier.fillMaxWidth().padding(end = 16.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = {
+                models.remove(language)
+                ready = SpeechLanguage.entries.filter(models::ready)
+            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Remove") }
+        }
     }
 }

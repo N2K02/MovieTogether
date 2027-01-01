@@ -132,12 +132,21 @@ def starts():
     capture_layout(adb, shell, PACKAGE, OUT, "2-home", ["Create a room", "Choose movie & host", "Join a room", "Home", "Settings", "Quit"], ("Home", "MovieTogether"))
     tap("Settings", last=True)
     see("Wait for slow viewers")
-    screenshot("3-settings")
+    # Prove the new full-row switch calls the existing stored setting twice.
+    # This is a disposable CI emulator and the original value is restored.
+    become_root()
+    tap("Wait for slow viewers")
+    wait_for("shared settings switch persists off", lambda:
+        'name="waitForViewers" value="false"' in shell(f"cat /data/data/{PACKAGE}/shared_prefs/room_preferences.xml", check=False))
+    tap("Wait for slow viewers")
+    wait_for("shared settings switch restores on", lambda:
+        'name="waitForViewers" value="true"' in shell(f"cat /data/data/{PACKAGE}/shared_prefs/room_preferences.xml", check=False))
+    capture_layout(adb, shell, PACKAGE, OUT, "3-settings", ["Playback", "Continue where you left off", "Wait for slow viewers", "Subtitles", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
     shell("cmd uimode night yes; settings put system font_scale 1.3")
     try:
         time.sleep(4)
         see("Wait for slow viewers")
-        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-settings", ["Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-settings", ["Playback", "Continue where you left off", "Wait for slow viewers", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
         tap("Home", last=True)
         see("Create a room")
         capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-home", ["Home", "Settings", "Quit", "Create a room", "Choose movie & host"], ("Home", "MovieTogether"))
@@ -146,7 +155,11 @@ def starts():
     finally:
         shell("settings put system font_scale 1.0; cmd uimode night no")
         time.sleep(4)
-    scroll()
+    for _ in range(4):
+        if "About & updates" in texts(): break
+        scroll()
+    see("About & updates")
+    capture_layout(adb, shell, PACKAGE, OUT, "3-settings-lower", ["App information", "About & updates", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
     tap("About & updates")
     time.sleep(3)
     # The settings scroll position can carry over when the update screen is
@@ -162,6 +175,9 @@ def starts():
     back()
     # "App information" may be clipped above the restored scroll position.
     # This real settings control and the next Back prove the navigation.
+    for _ in range(4):
+        if "Wait for slow viewers" in texts(): break
+        shell("input swipe 540 550 540 1650 350")
     see("Wait for slow viewers", 30)
     back()
     see("Create a room")
