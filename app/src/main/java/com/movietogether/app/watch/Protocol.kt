@@ -75,7 +75,8 @@ object PlaybackRules {
      */
     fun nameInBox(typing: Boolean, typed: String, saved: String): String = if (typing) typed else saved
 
-    fun control(current: PlaybackSnapshot, playing: Boolean, actor: String, positionMs: Long): PlaybackSnapshot? {
+    fun control(current: PlaybackSnapshot, playing: Boolean, actor: String, positionMs: Long, nativeEnabled: Boolean = true): PlaybackSnapshot? {
+        if (nativeEnabled) RoomNative.host(0, current, playing, positionMs, actor)?.let { return it.value }
         if (current.playing == playing) return null
         return current.copy(
             positionMs = positionMs.coerceAtLeast(0),
@@ -86,7 +87,8 @@ object PlaybackRules {
         )
     }
 
-    fun seek(current: PlaybackSnapshot, positionMs: Long): PlaybackSnapshot? {
+    fun seek(current: PlaybackSnapshot, positionMs: Long, nativeEnabled: Boolean = true): PlaybackSnapshot? {
+        if (nativeEnabled) RoomNative.host(1, current, current.playing, positionMs)?.let { return it.value }
         val newPosition = positionMs.coerceAtLeast(0)
         if (current.positionMs == newPosition) return null
         // A seek should not overwrite who last paused/resumed the room.
@@ -94,20 +96,33 @@ object PlaybackRules {
     }
 
     /** The room pauses or resumes by itself because a viewer's video ran out of data. */
-    fun automatic(current: PlaybackSnapshot, playing: Boolean, positionMs: Long, waitingFor: String?): PlaybackSnapshot? =
+    fun automatic(current: PlaybackSnapshot, playing: Boolean, positionMs: Long, waitingFor: String?, nativeEnabled: Boolean = true): PlaybackSnapshot? {
+        if (nativeEnabled) RoomNative.host(2, current, playing, positionMs, waitingFor)?.let { return it.value }
         // It only takes back its own pause: a movie that ended or a person's pause stays as it is.
-        if (current.playing == playing || (playing && current.change != WAITING)) null else current.copy(
+        return if (current.playing == playing || (playing && current.change != WAITING)) null else current.copy(
             positionMs = positionMs.coerceAtLeast(0), playing = playing,
             revision = current.revision + 1, changedBy = waitingFor,
             change = if (playing) null else WAITING,
         )
+    }
 
     /** The movie ran out, perhaps just as the room paused for someone. Nobody paused it, so nobody is named. */
-    fun finish(current: PlaybackSnapshot, positionMs: Long): PlaybackSnapshot? =
-        if (!current.playing && current.change != WAITING) null else current.copy(
+    fun finish(current: PlaybackSnapshot, positionMs: Long, nativeEnabled: Boolean = true): PlaybackSnapshot? {
+        if (nativeEnabled) RoomNative.host(3, current, false, positionMs)?.let { return it.value }
+        return if (!current.playing && current.change != WAITING) null else current.copy(
             positionMs = positionMs.coerceAtLeast(0), playing = false,
             revision = current.revision + 1, changedBy = null, change = "finished",
         )
+    }
+
+    /** Authoritative host position correction, preserving attribution and suppressing insignificant revisions. */
+    fun periodic(current: PlaybackSnapshot, positionMs: Long, nativeEnabled: Boolean = true): PlaybackSnapshot? {
+        if (nativeEnabled) RoomNative.host(4, current, current.playing, positionMs)?.let { return it.value }
+        if (!current.playing) return null
+        val next = positionMs.coerceAtLeast(0)
+        if (kotlin.math.abs(next - current.positionMs) < 300L) return null
+        return current.copy(positionMs = next, revision = current.revision + 1)
+    }
 
     /** Only a person who presses Play after the end starts the movie again; the room never does so by itself. */
     fun startsOver(current: PlaybackSnapshot, ended: Boolean): Boolean =

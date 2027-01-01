@@ -102,8 +102,10 @@ jobs:
             echo "APK_NAME=$APP-$ver" >> "$GITHUB_ENV"
           fi
 
-          changes=$(git log --no-merges --pretty='- %s' -40)
-          [ -n "$changes" ] || changes="- Rebuild, no code changes"
+          python3 .github/scripts/release_notes.py --self-test || exit 1
+          channel=stable
+          [ "$GITHUB_EVENT_NAME" != "pull_request" ] || channel=experimental
+          changes=$(python3 .github/scripts/release_notes.py RELEASE_NOTES.md "$channel") || exit 1
           {
             echo "## $APP $ver"
             echo "Version code: $VERSION_CODE"
@@ -113,6 +115,8 @@ jobs:
             echo
             echo "### Install"
             echo "Download the signed APK below and install it on your phone."
+            echo
+            echo "_Built from ${BUILD_COMMIT::7}_"
           } > release-notes.md
 
 

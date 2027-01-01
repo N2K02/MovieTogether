@@ -37,6 +37,9 @@ object RoomRuntime {
     private var pingJob: Job? = null
     val latency = RoomLatency()
     private val stallGuard = StallGuard()
+    private var loggedNativeHost = false
+    private var loggedNativeStall = false
+    private var loggedNativeLatency = false
     private var stallTimeout: Job? = null
 
     /** The host may prefer that the movie never pauses by itself. */
@@ -149,6 +152,10 @@ object RoomRuntime {
         val now = SystemClock.elapsedRealtime()
         if (stalled) {
             if (!waitForViewers || !stallGuard.stalled(viewer, playback.value.playing, now)) return
+            if (!loggedNativeStall && RoomNative.stallUsed) {
+                loggedNativeStall = true
+                Log.i("RoomNative", "Rust host stall policy used")
+            }
             setAutomatically(playing = false, waitingFor = name)
             stallTimeout?.cancel()
             stallTimeout = networkScope.launch {
@@ -180,16 +187,16 @@ object RoomRuntime {
     /** Periodic host position updates never change play/pause or its attribution. */
     @Synchronized fun hostPlayback(positionMs: Long) {
         if (!host.value.running) return
-        val current = playback.value
-        if (!current.playing) return
-        val nextPosition = positionMs.coerceAtLeast(0)
-        if (kotlin.math.abs(nextPosition - current.positionMs) < 300L) return
-        publishPlayback(current.copy(positionMs = nextPosition, revision = current.revision + 1))
+        PlaybackRules.periodic(playback.value, positionMs)?.let(::publishPlayback)
     }
 
     internal fun broadcast(payload: String) { server?.broadcast(payload) }
 
     private fun publishPlayback(snapshot: PlaybackSnapshot) {
+        if (!loggedNativeHost && RoomNative.hostUsed) {
+            loggedNativeHost = true
+            Log.i("RoomNative", "Rust host revision reducer used")
+        }
         playback.value = snapshot.copy(observedAtElapsedMs = SystemClock.elapsedRealtime())
         server?.broadcastPlayback(playbackWire())
     }
@@ -272,7 +279,13 @@ object RoomRuntime {
                                 event.optLong("timeMs", System.currentTimeMillis()),
                                 event.optBoolean("mine"))
                             "subtitles" -> RoomSubtitles.receive(event)
-                            "pong" -> latency.record(SystemClock.elapsedRealtime() - event.optLong("at"))
+                            "pong" -> {
+                                latency.record(SystemClock.elapsedRealtime() - event.optLong("at"))
+                                if (!loggedNativeLatency && RoomNative.latencyUsed) {
+                                    loggedNativeLatency = true
+                                    Log.i("RoomNative", "Rust latency window used")
+                                }
+                            }
                         }
                     } catch (_: Exception) { /* Ignore malformed events. */ }
                 }

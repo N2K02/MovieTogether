@@ -108,3 +108,19 @@ data is retained or sent anywhere. Host benchmarks with 256 synthetic 8192
 sample blocks reduced Java allocations roughly 70–73%; measured CPU depends
 on sample format (PCM16 faster, float slower in the host trial), so no claim
 about actual phone battery or overall model inference time.
+
+### Rust room state engine
+The app-owned native reducer now handles host revision/control/seek/automatic
+pause/end/periodic position events, adaptive viewer speed/jump and learned
+resume delay, recent round-trip latency and per-viewer repeated-stall decisions.
+Kotlin still owns authenticated room/session identity, media player and
+WebSocket/HTTP I/O, UI/lifecycle, clocks, and exact snapshot attribution.
+Original managed algorithms remain fallback; no native handles or private
+room messages cross the numeric JNI boundary. Seeded synthetic parity and
+actual signed release room tests cover both host and guest execution.
+The host synthetic 10,000-tick equivalent managed/native test measured
+0.40→2.05ms wall and 0.40→2.03ms CPU; JNI overhead costs more for these tiny
+decisions, although it is negligible per playback tick. Java allocated bytes
+244,528→324,528 before minor no-change allocation reuse. No real phone energy
+or playback-speed improvement is claimed. Media3, Vosk, Firebase invitation
+services, OkHttp and NanoHTTPD remain required by existing features.

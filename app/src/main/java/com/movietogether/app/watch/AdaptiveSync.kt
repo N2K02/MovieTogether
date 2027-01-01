@@ -9,7 +9,7 @@ import kotlin.math.abs
  * jump; the time this phone needs to resume after a jump is learned and added to the next one, so the
  * picture lands where the host is and not where the host was. Everything stays on the phone.
  */
-class AdaptiveSync {
+class AdaptiveSync(private val nativeEnabled: Boolean = true) {
     sealed interface Action {
         data object None : Action
         data class Speed(val speed: Float) : Action
@@ -25,12 +25,43 @@ class AdaptiveSync {
 
     private var measuring = false
     private var lastJumpAtMs = Long.MIN_VALUE / 2
+    private val nativeState = LongArray(6)
+    var lastUsedNative = false
+        private set
 
     /**
      * @param positionMs where this phone is, [targetMs] where the host is now, network delay included.
      * Call only while the player is ready and the room is playing.
      */
     fun update(positionMs: Long, targetMs: Long, nowMs: Long): Action {
+        lastUsedNative = false
+        if (nativeEnabled) {
+            nativeState[0] = resumeDelayMs
+            nativeState[1] = speed.toRawBits().toLong()
+            nativeState[2] = if (measuring) 1 else 0
+            nativeState[3] = lastJumpAtMs
+            if (RoomNative.adapt(nativeState, positionMs, targetMs, nowMs)) {
+                val nextSpeed = Float.fromBits(nativeState[1].toInt())
+                val action = when (nativeState[4]) {
+                    0L -> Action.None
+                    1L -> Action.Speed(Float.fromBits(nativeState[5].toInt()))
+                    2L -> Action.Jump(nativeState[5])
+                    else -> null
+                }
+                if (action != null && nativeState[0] in 0L..MAX_RESUME_DELAY_MS &&
+                    nextSpeed in (1f - MAX_SPEED_CHANGE)..(1f + MAX_SPEED_CHANGE) &&
+                    nativeState[2] in 0L..1L &&
+                    (action !is Action.Speed || action.speed == nextSpeed) &&
+                    (action !is Action.Jump || action.positionMs >= 0)) {
+                    resumeDelayMs = nativeState[0]
+                    speed = nextSpeed
+                    measuring = nativeState[2] == 1L
+                    lastJumpAtMs = nativeState[3]
+                    lastUsedNative = true
+                    return action
+                }
+            }
+        }
         val ahead = positionMs - targetMs
         if (measuring) {
             // First reading after a jump: what is left is this phone's own resume delay.
@@ -73,19 +104,29 @@ class AdaptiveSync {
 }
 
 /** Learns how old a host message is on arrival from the quickest recent round trips. */
-class RoomLatency {
-    private val roundTrips = ArrayDeque<Long>()
+class RoomLatency(private val nativeEnabled: Boolean = true) {
+    // count, eight round-trips and cached one-way latency. JNI borrows only
+    // this fixed state under the original monitor; no native handle.
+    private val values = LongArray(10)
 
     @Synchronized fun record(roundTripMs: Long) {
         if (roundTripMs !in 0..MAX_ROUND_TRIP_MS) return
-        roundTrips.addLast(roundTripMs)
-        if (roundTrips.size > KEPT) roundTrips.removeFirst()
+        if (nativeEnabled && RoomNative.latency(values, roundTripMs)) return
+        val count = values[0].toInt()
+        if (count == KEPT) {
+            values.copyInto(values, 1, 2, 9)
+            values[8] = roundTripMs
+        } else {
+            values[count + 1] = roundTripMs
+            values[0]++
+        }
+        var least = Long.MAX_VALUE
+        for (i in 1..values[0].toInt()) least = minOf(least, values[i])
+        values[9] = least / 2
     }
 
-    /** Slow replies are usually a busy Wi-Fi moment, not distance, so the quickest one counts. */
-    @get:Synchronized val oneWayMs: Long get() = (roundTrips.minOrNull() ?: 0L) / 2
-
-    @Synchronized fun clear() = roundTrips.clear()
+    @get:Synchronized val oneWayMs: Long get() = values[9]
+    @Synchronized fun clear() { values.fill(0) }
 
     private companion object { const val KEPT = 8; const val MAX_ROUND_TRIP_MS = 4_000L }
 }

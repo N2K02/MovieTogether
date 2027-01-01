@@ -597,6 +597,12 @@ def quits():
     tap("Quit", last=True)
     wait_for("the viewer was told the room closed", lambda: viewer.last("closed"))
     assert_quit(shell, PACKAGE, ("HostService",))
+    markers = adb("logcat", "-d", "-s", "RoomNative:I", "*:S")
+    for marker in ("Rust host revision reducer used", "Rust adaptive viewer reducer used",
+                   "Rust host stall policy used", "Rust latency window used"):
+        if marker not in markers:
+            raise CheckFailed(f"Actual signed room state path not exercised: {marker}")
+        ok(marker)
 
 
 if __name__ == "__main__":

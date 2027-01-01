@@ -9,3 +9,5 @@
 
 # Preserve the private JNI entry point in the minified release.
 -keep class com.movietogether.app.watch.SpeechPcm { native <methods>; }
+
+-keep class com.movietogether.app.watch.RoomNative { native <methods>; }
