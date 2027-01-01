@@ -195,6 +195,8 @@ jobs:
           "$BT/zipalign" -c -P 16 4 "$APK_NAME.apk" || exit 1
           python3 -m unittest discover -s .github/scripts -p test_networkcore_apk.py || exit 1
           python3 .github/scripts/verify-networkcore-apk.py "$APK_NAME.apk" || exit 1
+          python3 .github/scripts/verify-shizuku-provider.py --self-test || exit 1
+          python3 .github/scripts/verify-shizuku-provider.py "$BT/aapt2" "$APK_NAME.apk" com.movietogether.app || exit 1
           bash .github/scripts/release-version-contract.sh verify "$("$BT/aapt" dump badging "$APK_NAME.apk")"
 
       - name: Upload signed APK

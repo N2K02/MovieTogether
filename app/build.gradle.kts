@@ -68,6 +68,7 @@ configurations.configureEach {
 dependencies {
     implementation("dev.n2k02:theme:$themeVersion") { version { strictly(themeVersion) } }
     implementation("dev.n2k02:updater:0.1.0-exp-f5b2db900457") { version { strictly("0.1.0-exp-f5b2db900457") } }
+    implementation("dev.rikka.shizuku:provider:13.1.5") { version { strictly("13.1.5") } }
     implementation("dev.n2k02:networkcore-lan:$arneLanVersion")
     add(arneLanHostFixture.name, "dev.n2k02:networkcore-lan-host-linux-x86_64:$arneLanVersion@jar")
     implementation("androidx.compose.material3:material3:1.6.0-alpha03")
