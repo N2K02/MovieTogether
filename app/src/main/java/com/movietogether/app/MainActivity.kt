@@ -32,6 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.movietogether.app.watch.*
+import dev.n2k02.theme.N2K02DashboardPanel
+import dev.n2k02.theme.N2K02DashboardSectionHeader
+import dev.n2k02.theme.N2K02DashboardStatusChip
+import dev.n2k02.theme.N2K02DashboardTone
 import dev.n2k02.updater.N2K02UpdateScreen
 import dev.n2k02.updater.hasPendingUpdate as hasSharedPendingUpdate
 
@@ -410,32 +414,34 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                             }) { Text("Forget") }
                         }
                     }
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Create a room", style = MaterialTheme.typography.titleLarge)
-                            Text("Pick a video on this phone. It stays here and is streamed to your guests.")
-                            Button(onClick = { picker.launch(arrayOf("video/*")) }) {
-                                Icon(Icons.Rounded.FolderOpen, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Choose movie & host")
-                            }
+                    N2K02DashboardPanel(Modifier.fillMaxWidth()) {
+                        N2K02DashboardSectionHeader(
+                            title = "Create a room",
+                            subtitle = "Pick a video on this phone. It stays here and is streamed to your guests.",
+                            icon = Icons.Rounded.Movie,
+                        )
+                        Button(onClick = { picker.launch(arrayOf("video/*")) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Icon(Icons.Rounded.FolderOpen, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose movie & host")
                         }
                     }
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Join a room", style = MaterialTheme.typography.titleLarge)
-                            OutlinedTextField(
-                                value = joinText, onValueChange = { joinText = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Paste invite link") },
-                                singleLine = true,
-                            )
-                            if (joinError != null) Text(joinError!!, color = MaterialTheme.colorScheme.error)
-                            if (localNetworkBlocked) OutlinedButton(onClick = { openAppSettings(context) }) {
-                                Text("Open Android settings")
-                            }
-                            Button(onClick = { connectInvitation(joinText) }) { Text("Join watch party") }
+                    N2K02DashboardPanel(Modifier.fillMaxWidth()) {
+                        N2K02DashboardSectionHeader("Join a room", Icons.Rounded.Groups)
+                        OutlinedTextField(
+                            value = joinText, onValueChange = { joinText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Paste invite link") },
+                            singleLine = true,
+                        )
+                        if (joinError != null) Text(joinError!!, color = MaterialTheme.colorScheme.error)
+                        if (localNetworkBlocked) OutlinedButton(onClick = { openAppSettings(context) },
+                            modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Open Android settings")
                         }
+                        Button(onClick = { connectInvitation(joinText) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Join watch party") }
                     }
                 }
                 Screen.HOST -> {
@@ -444,24 +450,27 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                             WatchPlayer(selectedFile!!, true, null, displayName, inPictureInPicture) { fullscreenWanted = it }
                         }
                         if (!inPictureInPicture) {
-                        Text(host.title, style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            when (host.viewers) {
-                                0 -> "Nobody has joined yet"
-                                1 -> "1 viewer connected"
-                                else -> "${host.viewers} viewers connected"
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                            N2K02DashboardSectionHeader(host.title, Icons.Rounded.Movie, compact = true)
+                            N2K02DashboardStatusChip(
+                                text = when (host.viewers) {
+                                    0 -> "Nobody has joined yet"
+                                    1 -> "1 viewer connected"
+                                    else -> "${host.viewers} viewers connected"
+                                },
+                                tone = if (host.viewers > 0) N2K02DashboardTone.GOOD else N2K02DashboardTone.NEUTRAL,
+                                compact = true,
+                                icon = Icons.Rounded.Groups,
+                            )
+                        }
                         if (selectedFile != null) HostSubtitles(selectedFile!!)
-                        if (!localNetworkGranted) ElevatedCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Viewers cannot connect yet", style = MaterialTheme.typography.titleMedium)
-                                Text("Android is blocking local network access for MovieTogether.")
-                                Button(onClick = {
-                                    withLocalNetwork { granted -> if (!granted) openAppSettings(context) }
-                                }) { Text("Allow") }
-                            }
+                        if (!localNetworkGranted) N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                            N2K02DashboardSectionHeader("Viewers cannot connect yet", Icons.Rounded.Wifi,
+                                tone = N2K02DashboardTone.WARN, compact = true,
+                                subtitle = "Android is blocking local network access for MovieTogether.")
+                            Button(onClick = {
+                                withLocalNetwork { granted -> if (!granted) openAppSettings(context) }
+                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Allow") }
                         }
                         val address = host.address
                         if (address != null) {
@@ -594,17 +603,28 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                         if (guest.connected || guest.reconnecting) {
                             WatchPlayer(Uri.parse(currentGuest!!.mediaUrl), false, currentGuest,
                                 displayName, inPictureInPicture) { fullscreenWanted = it }
-                            if (guest.reconnecting && !inPictureInPicture) Text(
-                                guest.error ?: "Reconnecting…", color = MaterialTheme.colorScheme.error)
+                            if (!inPictureInPicture) N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                                N2K02DashboardSectionHeader(
+                                    title = if (guest.reconnecting) guest.error ?: "Reconnecting…" else "Connected to room",
+                                    icon = Icons.Rounded.Groups,
+                                    tone = if (guest.reconnecting) N2K02DashboardTone.WARN else N2K02DashboardTone.GOOD,
+                                    compact = true,
+                                )
+                            }
                         } else if (!inPictureInPicture) {
-                            Text(guest.error ?: "Connecting…")
-                            Text(
-                                "MovieTogether retries dropped connections automatically. " +
-                                    "You can also retry now or leave this room.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Button(onClick = { RoomRuntime.joinRoom(currentGuest!!) }) {
-                                Text("Retry now")
+                            N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                                N2K02DashboardSectionHeader(
+                                    title = guest.error ?: "Connecting…",
+                                    icon = Icons.Rounded.Groups,
+                                    tone = if (guest.error != null) N2K02DashboardTone.WARN else N2K02DashboardTone.INFO,
+                                    compact = true,
+                                    subtitle = "MovieTogether retries dropped connections automatically. " +
+                                        "You can also retry now or leave this room.",
+                                )
+                                Button(onClick = { RoomRuntime.joinRoom(currentGuest!!) },
+                                    modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("Retry now")
+                                }
                             }
                         }
                         if (!inPictureInPicture) OutlinedButton(onClick = {
