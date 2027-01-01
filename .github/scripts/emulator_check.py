@@ -24,8 +24,8 @@ from websockets.http11 import Response
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
-from system_palette import inspect_palettes, control_pixels
-from neutral_palette import neutral_frame
+from system_palette import inspect_palettes, control_pixels, parse_argb
+from neutral_palette import neutral_frame, updater_hero_frame
 from emulator import (CheckFailed, OUT, adb, alive, back, become_root, install, launch, ok, run, screenshot, sdk, see, shell, tap,
                       texts, wait_for)
 
@@ -185,6 +185,23 @@ def starts():
         scroll()
     see("Experimental updates", 30)
     screenshot("4-updates")
+    shell("cmd uimode night yes")
+    try:
+        time.sleep(4)
+        shell("input swipe 540 500 540 1700 300")
+        see("New update available", 45)
+        see("Download update", 30)
+        capture_layout(adb, shell, PACKAGE, OUT, "4-dark-updates",
+                       ["New update available", "Download update", "Installed"], ("About & updates", "MovieTogether"))
+        role = "system_primary_dark" if sdk() >= 34 else "system_accent1_200"
+        primary = parse_argb(shell(f"cmd overlay lookup android android:color/{role}"))
+        evidence = updater_hero_frame(adb("exec-out", "screencap", binary=True),
+                                      shell("cat /sdcard/reliability.xml"), PACKAGE, primary)
+        record(OUT, "4-dark-updates-neutral-hero", evidence)
+        ok(f"Actual neutral updater hero and system primary CTA verified: {evidence}")
+    finally:
+        shell("cmd uimode night no")
+        time.sleep(4)
     back()
     # "App information" may be clipped above the restored scroll position.
     # This real settings control and the next Back prove the navigation.
