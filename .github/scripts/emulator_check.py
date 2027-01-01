@@ -31,6 +31,7 @@ PACKAGE = "com.movietogether.app"
 TOKEN = "pretendhostroomkeypretendhostroomkey"
 MOVIE = f"{OUT}/../movie.mp4"
 SPEECH = f"{OUT}/../speech.wav"
+FRACTIONAL = f"{OUT}/../fractional-movie.mp4"
 LENGTH = 900_000
 
 
@@ -545,6 +546,30 @@ def survives():
     see("Rejoin last room")
 
 
+def fractional_listens():
+    """A second synthetic movie actually exercises 44.1 kHz PCM on the host."""
+    adb("push", FRACTIONAL, "/sdcard/Movies/fractional-movie.mp4")
+    shell("content call --method scan_volume --uri content://media --arg external_primary", check=False)
+    tap("Choose movie & host")
+    time.sleep(3)
+    tap("fractional-movie.mp4", timeout=40)
+    see("Nobody has joined yet", 40)
+    scroll()
+    tap("Make subtitles from the sound")
+    see("Which language is spoken?")
+    see("Ready")
+    tap("Make subtitles")
+    see("Subtitles made on this phone", 120)
+    if "actual Rust fractional PCM resampler used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("44.1 kHz release recognition did not execute Rust fractional PCM")
+    ok("actual Rust fractional PCM conversion while recognizing 44.1 kHz speech verified")
+    screenshot("14-fractional-subtitles")
+    scroll()
+    scroll()
+    tap("End room")
+    see("Create a room")
+
+
 def quits():
     """Quit from a new live hosted room closes the viewer and service, without force-stopping."""
     hosts()
@@ -562,4 +587,7 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [stable_reference, starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits], final_check=quits)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15",
+                    "-i", SPEECH, "-af", "adelay=3000:all=1,apad", "-t", "14", "-ac", "2", "-ar", "44100",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", FRACTIONAL], check=True)
+    run(PACKAGE, [stable_reference, starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits, fractional_listens], final_check=quits)
