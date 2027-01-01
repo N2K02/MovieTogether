@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import com.movietogether.app.SessionAdmission
+import com.movietogether.app.OperationGate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import javax.net.ssl.SSLHandshakeException
@@ -31,6 +33,8 @@ object RoomRuntime {
     private val networkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var reconnectJob: Job? = null
     private var activeRoom: RoomAddress? = null
+    private var guestTicket: OperationGate.Ticket? = null
+    private var serverTicket: OperationGate.Ticket? = null
     private var socketGeneration = 0L
     private var retryAttempt = 0
     private var wasConnected = false
@@ -61,7 +65,9 @@ object RoomRuntime {
     }.getOrDefault(emptyList())
 
     @Synchronized fun startServer(context: Context, uri: Uri, title: String) {
-        stopServer()
+        val next = SessionAdmission.beginWork("room-host") ?: error("Update installation in progress")
+        try { stopServer() } catch (t: RuntimeException) { next.close(); throw t }
+        serverTicket = next
         val token = RoomAddress.newToken()
         val networkAddress = availableIPv4().firstOrNull { it.startsWith("192.168.") || it.startsWith("10.") || it.startsWith("172.") }
             ?: availableIPv4().firstOrNull() ?: "127.0.0.1"
@@ -79,8 +85,16 @@ object RoomRuntime {
         } catch (t: Exception) {
             Log.e("MovieTogether", "Host server failed", t)
             host.value = HostStatus(error = t.message ?: "Server failed")
+            // Keep an admitted server protected until stopped even after a
+            // partial startup; the service's teardown calls stopServer.
+            if (server == null) { serverTicket?.close(); serverTicket = null }
             throw t
         }
+    }
+
+    // A delayed HostService teardown must not reset a guest-only room.
+    @Synchronized fun stopHostedIfPresent() {
+        if (server != null || serverTicket != null) stopServer()
     }
 
     @Synchronized fun stopServer() {
@@ -92,6 +106,8 @@ object RoomRuntime {
         host.value = HostStatus()
         playback.value = PlaybackSnapshot()
         messages.value = emptyList()
+        serverTicket?.close()
+        serverTicket = null
     }
 
     fun onViewerCount(count: Int) {
@@ -223,14 +239,19 @@ object RoomRuntime {
      */
     @Synchronized fun joinRoom(address: RoomAddress) {
         require(RoomTransportPolicy.mayConnect(address)) { RoomTransportPolicy.TLS_REQUIRED_MESSAGE }
-        leaveRoom()
+        val next = SessionAdmission.beginWork("room-guest") ?: error("Update installation in progress")
+        try { leaveRoom() } catch (t: RuntimeException) { next.close(); throw t }
+        guestTicket = next
         activeRoom = address
         val generation = ++socketGeneration
         retryAttempt = 0
         wasConnected = false
         latency.clear()
         guest.value = GuestStatus(error = "Connecting to room…")
-        openSocket(address, generation)
+        try { openSocket(address, generation) } catch (t: RuntimeException) {
+            leaveRoom()
+            throw t
+        }
     }
 
     @Synchronized private fun openSocket(address: RoomAddress, generation: Long) {
@@ -364,6 +385,8 @@ object RoomRuntime {
             playback.value = PlaybackSnapshot()
             messages.value = emptyList()
         }
+        guestTicket?.close()
+        guestTicket = null
     }
 
     fun playbackWire(): String {

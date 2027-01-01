@@ -24,6 +24,8 @@ from websockets.http11 import Response
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
+from system_palette import inspect_palettes, control_pixels
+from neutral_palette import neutral_frame
 from emulator import (CheckFailed, OUT, adb, alive, back, become_root, install, launch, ok, run, screenshot, sdk, see, shell, tap,
                       texts, wait_for)
 
@@ -155,6 +157,17 @@ def starts():
     finally:
         shell("settings put system font_scale 1.0; cmd uimode night no")
         time.sleep(4)
+
+    # These are the actual enabled settings switches, not a test-only color view.
+    def capture_system_palette(name, expected):
+        evidence = control_pixels(adb("exec-out", "screencap", binary=True), expected)
+        see("Wait for slow viewers")
+        capture_layout(adb, shell, PACKAGE, OUT, name, ["Playback", "Continue where you left off", "Wait for slow viewers", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
+        if name.endswith("-dark"):
+            evidence["neutral"] = neutral_frame(adb("exec-out", "screencap", binary=True))
+        return evidence
+    inspect_palettes(shell, capture_system_palette)
+    see("Wait for slow viewers")
     for _ in range(4):
         if "About & updates" in texts(): break
         scroll()

@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,13 +41,14 @@ import dev.n2k02.theme.N2K02SettingsDivider
 import dev.n2k02.updater.N2K02UpdateScreen
 import dev.n2k02.updater.hasPendingUpdate as hasSharedPendingUpdate
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AdmittedActivity() {
     private val incomingInvitation = mutableStateOf<String?>(null)
     private val pipMode = mutableStateOf(false)
     private var canEnterPip = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!sessionAdmitted) return
         LiveUpdater.init(this)
         RoomRuntime.waitForViewers = RoomPreferences.waitForViewers(this)
         AppLog.init(applicationContext)
@@ -95,10 +95,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!sessionAdmitted) return
         RoomChatBubbleNotifications.setAppForeground(!isInPictureInPictureMode)
     }
 
     override fun onStop() {
+        if (!sessionAdmitted) { super.onStop(); return }
         RoomChatBubbleNotifications.setAppForeground(false)
         if (!isInPictureInPictureMode) RoomChatBubbleNotifications.showRoomBubble()
         super.onStop()
@@ -106,12 +108,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!sessionAdmitted) return
         setIntent(intent)
         incomingInvitation.value = intent.dataString
     }
 
     override fun onResume() {
         super.onResume()
+        if (!sessionAdmitted) return
         LiveUpdater.onResume(this)
     }
 }
@@ -245,14 +249,16 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                 }
                 return
             }
-            RoomRuntime.leaveRoom()
+            if (runCatching { RoomRuntime.joinRoom(address) }.isFailure) {
+                joinError = "Unable to join the room right now. Please try again."
+                return
+            }
             currentGuestString = address.appLink
             lastJoinedString = address.appLink
             roomHistory.edit().putString("lastJoinedLink", address.appLink).apply()
             showChat = false
             lastSeenMessageCount = 0
             selectedFileString = null
-            RoomRuntime.joinRoom(address)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED) {
@@ -263,11 +269,16 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
         }
         val code = FirebaseRoomDirectory.extractCode(text)
         if (code != null) {
+            val ticket = SessionAdmission.beginWork("room-discovery") ?: return
             joinError = "Looking up Firebase room…"
-            FirebaseRoomDirectory.resolve(context, code) { resolved ->
-                resolved.onSuccess(::connect)
-                    .onFailure { joinError = it.message ?: "Cloud room unavailable" }
-            }
+            try {
+                FirebaseRoomDirectory.resolve(context, code) { resolved ->
+                    try {
+                        resolved.onSuccess(::connect)
+                            .onFailure { joinError = it.message ?: "Cloud room unavailable" }
+                    } finally { ticket.close() }
+                }
+            } catch (t: RuntimeException) { ticket.close(); joinError = "Cloud room unavailable" }
         } else {
             runCatching { RoomAddress.parse(text) }
                 .onSuccess(::connect)
@@ -285,10 +296,13 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
         }.getOrNull() ?: "Selected movie"
+        if (!HostService.start(context, uri, title)) {
+            SessionAdmission.notifyBusy(context)
+            return
+        }
         RoomRuntime.leaveRoom()
         showChat = false
         lastSeenMessageCount = 0
-        HostService.start(context, uri, title)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED) {
@@ -625,7 +639,7 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                                     subtitle = "MovieTogether retries dropped connections automatically. " +
                                         "You can also retry now or leave this room.",
                                 )
-                                Button(onClick = { RoomRuntime.joinRoom(currentGuest!!) },
+                                Button(onClick = { runCatching { RoomRuntime.joinRoom(currentGuest!!) }.onFailure { SessionAdmission.notifyBusy(context) } },
                                     modifier = Modifier.heightIn(min = 48.dp)) {
                                     Text("Retry now")
                                 }

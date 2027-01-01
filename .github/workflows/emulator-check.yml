@@ -83,6 +83,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet websockets
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/emulator_check.py "$RUNNER_TEMP/app.apk"
+      - name: Signed real updater admission probe
+        env:
+          CHECK_OUT: ${{ runner.temp }}/emulator-out
+        run: bash .github/scripts/auto-update-admission-smoke.sh com.movietogether.app
       - name: Keep screenshots and log
         if: always()
         uses: actions/upload-artifact@v7

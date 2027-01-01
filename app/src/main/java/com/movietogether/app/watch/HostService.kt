@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.movietogether.app.MainActivity
+import com.movietogether.app.SessionAdmission
+import com.movietogether.app.OperationGate
 
 /** Explicit user-started foreground hosting; no boot receiver or hidden persistence. */
 class HostService : Service() {
@@ -22,22 +24,29 @@ class HostService : Service() {
         private const val ACTION_START = "com.movietogether.app.START_HOST"
         private const val ACTION_STOP = "com.movietogether.app.STOP_HOST"
 
-        fun start(context: Context, uri: Uri, title: String) {
+        fun start(context: Context, uri: Uri, title: String): Boolean {
             val intent = Intent(context, HostService::class.java)
                 .setAction(ACTION_START)
                 .putExtra("movieUri", uri.toString())
                 .putExtra("movieTitle", title)
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
-            else context.startService(intent)
+            return SessionAdmission.dispatch(context, intent, foreground = true)
         }
         fun stop(context: Context) {
             context.stopService(Intent(context, HostService::class.java))
         }
     }
 
+    private var serviceTicket: OperationGate.Ticket? = null
+    override fun onCreate() {
+        super.onCreate()
+        serviceTicket = SessionAdmission.beginWork("host-service")
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        SessionAdmission.consume(intent)
+        if (serviceTicket == null) { stopSelf(); return START_NOT_STICKY }
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
@@ -92,8 +101,15 @@ class HostService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
 
     override fun onDestroy() {
-        FirebaseRoomDirectory.endHosting()
-        if (RoomRuntime.host.value.running) RoomRuntime.stopServer()
-        super.onDestroy()
+        try {
+            if (serviceTicket != null) {
+                FirebaseRoomDirectory.endHosting()
+                RoomRuntime.stopHostedIfPresent()
+            }
+            super.onDestroy()
+        } finally {
+            serviceTicket?.close()
+            serviceTicket = null
+        }
     }
 }
