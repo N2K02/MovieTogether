@@ -1,7 +1,7 @@
 ## Experimental
-- Fixed: APK release metadata uses the verified installer format.
-- Improved: Automatic update verification recognizes the published build commit.
-- Added: Regression coverage for release metadata compatibility.
+- Improved: Use the verified slim updater network profile instead of shipping the unused full networking engine.
+- Improved: Retain native LAN media transfers and Rust speech processing on all existing architectures.
+- Added: Build checks reject duplicate networking engines while preserving native alignment and integrity verification.
 
 ## Stable
 - Improved: Watch-party synchronization, including pause, resume, seeking and the end of a movie.
