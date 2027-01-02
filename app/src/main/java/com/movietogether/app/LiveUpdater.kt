@@ -44,7 +44,7 @@ internal object LiveUpdater {
             experimentalEnabled = experimentalEnabled.value,
         ),
         offerPreferences = prefs(),
-    ).also { it.configureAutoInstall(SessionAdmission) }
+    )
 
     val controller: UpdaterController
         get() = requireNotNull(instance) { "LiveUpdater.init must be called first" }
