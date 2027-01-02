@@ -11,3 +11,5 @@
 -keep class com.movietogether.app.watch.SpeechPcm { native <methods>; }
 
 -keep class com.movietogether.app.watch.RoomNative { native <methods>; }
+
+-keep class com.movietogether.app.watch.SubtitleWrap { native <methods>; }

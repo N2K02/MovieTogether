@@ -11,7 +11,7 @@ data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
 
 /** Turns recognized words into subtitles that can be read in passing. */
 internal object SpokenSubtitles {
-    const val LINE = 42
+    const val LINE = SubtitleWrap.LINE
     private const val MAX_CHARS = LINE * 2
     private const val PAUSE_MS = 700L
     private const val MAX_MS = 6_000L
@@ -45,13 +45,13 @@ internal object SpokenSubtitles {
                 val start = sorted[first].startMs
                 val next = if (i + 1 < bounds.size / 2) sorted[bounds[2 * i + 2]].startMs else Long.MAX_VALUE
                 SubtitleCue(start, maxOf(sorted[end - 1].endMs, start + MIN_MS).coerceAtMost(next),
-                    wrap(sorted.subList(first, end).joinToString(" ") { it.text }))
+                    SubtitleWrap.wrap(sorted.subList(first, end).joinToString(" ") { it.text }))
             }
         }
-        return managedCues(sorted)
+        return managedCues(sorted, nativeEnabled)
     }
 
-    private fun managedCues(sorted: List<SpokenWord>): List<SubtitleCue> {
+    private fun managedCues(sorted: List<SpokenWord>, nativeEnabled: Boolean): List<SubtitleCue> {
         val groups = mutableListOf<MutableList<SpokenWord>>()
         for (word in sorted) {
             val group = groups.lastOrNull()
@@ -59,24 +59,15 @@ internal object SpokenSubtitles {
             val starts = previous == null || word.startMs - previous.endMs >= PAUSE_MS ||
                 word.endMs - group.first().startMs > MAX_MS ||
                 group.sumOf { it.text.length + 1 } + word.text.length > MAX_CHARS
-            if (starts) groups += mutableListOf(word) else group!! += word
+            if (starts) groups += mutableListOf(word) else group += word
         }
         val spoken = groups.filter { g -> g.map { it.confidence }.average() >= MIN_CONFIDENCE }
         return spoken.mapIndexed { i, group ->
             val start = group.first().startMs
             val next = spoken.getOrNull(i + 1)?.first()?.startMs ?: Long.MAX_VALUE
             // Stay long enough to be read, but never into the next one.
-            SubtitleCue(start, maxOf(group.last().endMs, start + MIN_MS).coerceAtMost(next), wrap(group.joinToString(" ") { it.text }))
+            SubtitleCue(start, maxOf(group.last().endMs, start + MIN_MS).coerceAtMost(next), SubtitleWrap.wrap(group.joinToString(" ") { it.text }, nativeEnabled))
         }
-    }
-
-    /** Two lines of similar length are easier to read than one long and one short. */
-    private fun wrap(text: String): String {
-        val shown = text.replaceFirstChar { it.uppercase() }
-        if (shown.length <= LINE) return shown
-        val middle = shown.length / 2
-        val cut = shown.indices.filter { shown[it] == ' ' }.minByOrNull { kotlin.math.abs(it - middle) } ?: return shown
-        return shown.substring(0, cut) + "\n" + shown.substring(cut + 1)
     }
 }
 

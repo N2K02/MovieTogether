@@ -1,7 +1,7 @@
 ## Experimental
-- Improved: Use the verified slim updater network profile instead of shipping the unused full networking engine.
-- Improved: Retain native LAN media transfers and Rust speech processing on all existing architectures.
-- Added: Build checks reject duplicate networking engines while preserving native alignment and integrity verification.
+- Improved: Use Rust to choose balanced subtitle line breaks without collecting every matching character index.
+- Improved: Keep the same subtitle spacing, capitalization and midpoint tie behavior.
+- Improved: Preserve text handling when native processing is unavailable.
 
 ## Stable
 - Improved: Watch-party synchronization, including pause, resume, seeking and the end of a movie.

@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod cues;
+mod wrap;
 mod fractional;
 mod room;
 
