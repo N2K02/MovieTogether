@@ -5,6 +5,7 @@ The other phone is played by this script, over the real room protocol. That cove
 can't: start-up of the shrunk build, permissions, streaming, chat, staying in step and reconnecting.
 """
 import http.client
+from rust_range_benchmark import stable_apk, compare_http, verify_reference_version
 from reliability import assert_quit, capture_layout, cold_start_baseline, record, late_seek_step
 import json
 import os
@@ -23,13 +24,16 @@ from websockets.http11 import Response
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
-from emulator import (CheckFailed, OUT, adb, alive, back, install, launch, ok, run, screenshot, sdk, see, shell, tap,
+from system_palette import inspect_palettes, control_pixels, parse_argb
+from neutral_palette import neutral_frame, updater_hero_frame
+from emulator import (CheckFailed, OUT, adb, alive, back, become_root, install, launch, ok, run, screenshot, sdk, see, shell, tap,
                       texts, wait_for)
 
 PACKAGE = "com.movietogether.app"
 TOKEN = "pretendhostroomkeypretendhostroomkey"
 MOVIE = f"{OUT}/../movie.mp4"
 SPEECH = f"{OUT}/../speech.wav"
+FRACTIONAL = f"{OUT}/../fractional-movie.mp4"
 LENGTH = 900_000
 
 
@@ -127,29 +131,91 @@ def starts():
     shell("input keyevent KEYCODE_MOVE_END; input text '%sthe%sfirst'")
     see(" the first")
     back()
-    screenshot("2-home")
+    capture_layout(adb, shell, PACKAGE, OUT, "2-home", ["Create a room", "Choose movie & host", "Join a room", "Home", "Settings", "Quit"], ("Home", "MovieTogether"))
     tap("Settings", last=True)
     see("Wait for slow viewers")
-    screenshot("3-settings")
+    # Prove the new full-row switch calls the existing stored setting twice.
+    # This is a disposable CI emulator and the original value is restored.
+    become_root()
+    tap("Wait for slow viewers")
+    wait_for("shared settings switch persists off", lambda:
+        'name="waitForViewers" value="false"' in shell(f"cat /data/data/{PACKAGE}/shared_prefs/room_preferences.xml", check=False))
+    tap("Wait for slow viewers")
+    wait_for("shared settings switch restores on", lambda:
+        'name="waitForViewers" value="true"' in shell(f"cat /data/data/{PACKAGE}/shared_prefs/room_preferences.xml", check=False))
+    capture_layout(adb, shell, PACKAGE, OUT, "3-settings", ["Playback", "Continue where you left off", "Wait for slow viewers", "Subtitles", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
     shell("cmd uimode night yes; settings put system font_scale 1.3")
     try:
         time.sleep(4)
         see("Wait for slow viewers")
-        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-settings", ["Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-settings", ["Playback", "Continue where you left off", "Wait for slow viewers", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
         tap("Home", last=True)
         see("Create a room")
-        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-home", ["Home", "Settings", "Quit"], ("Home", "MovieTogether"))
+        capture_layout(adb, shell, PACKAGE, OUT, "3-dark-large-home", ["Home", "Settings", "Quit", "Create a room", "Choose movie & host"], ("Home", "MovieTogether"))
         tap("Settings", last=True)
         see("Wait for slow viewers")
     finally:
         shell("settings put system font_scale 1.0; cmd uimode night no")
         time.sleep(4)
-    scroll()
+
+    # These are the actual enabled settings switches, not a test-only color view.
+    def capture_system_palette(name, expected):
+        evidence = control_pixels(adb("exec-out", "screencap", binary=True), expected)
+        see("Wait for slow viewers")
+        capture_layout(adb, shell, PACKAGE, OUT, name, ["Playback", "Continue where you left off", "Wait for slow viewers", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
+        if name.endswith("-dark"):
+            evidence["neutral"] = neutral_frame(adb("exec-out", "screencap", binary=True))
+        return evidence
+    inspect_palettes(shell, capture_system_palette)
+    see("Wait for slow viewers")
+    for _ in range(4):
+        if "About & updates" in texts(): break
+        scroll()
+    see("About & updates")
+    capture_layout(adb, shell, PACKAGE, OUT, "3-settings-lower", ["App information", "About & updates", "Home", "Settings", "Quit"], ("Settings", "MovieTogether"))
     tap("About & updates")
     time.sleep(3)
+    # The settings scroll position can carry over when the update screen is
+    # opened. Check actual shared updater content, not only a screenshot.
+    shell("input swipe 540 500 540 1700 300")
+    see("Installed", 30)
+    # The throwaway release assembled for this smoke has exact manifest 1.0/10.
+    see("1.0 (build 10)", 30)
+    if "Experimental updates" not in texts():
+        scroll()
+    see("Experimental updates", 30)
     screenshot("4-updates")
+    shell("cmd uimode night yes")
+    try:
+        time.sleep(4)
+        shell("input swipe 540 500 540 1700 300")
+        # A public metadata check may be offline/rate-limited. Verify the
+        # real Idle or Available status surface with its actual primary action
+        # rather than claiming the network fetch succeeded.
+        wait_for("visible update status and primary action", lambda:
+            "New update available" in texts() or "Check for updates" in texts(), timeout=45)
+        available = "New update available" in texts()
+        hero_label, cta_label = ("New update available","Download update") if available else ("Check for updates","Check for updates")
+        see(cta_label, 30)
+        capture_layout(adb, shell, PACKAGE, OUT, "4-dark-updates",
+                       [hero_label, cta_label, "Installed"], ("About & updates", "MovieTogether"))
+        role = "system_primary_dark" if sdk() >= 34 else "system_accent1_200"
+        primary = parse_argb(shell(f"cmd overlay lookup android android:color/{role}"))
+        evidence = updater_hero_frame(adb("exec-out", "screencap", binary=True),
+                                      shell("cat /sdcard/reliability.xml"), PACKAGE, primary, hero_label, cta_label)
+        evidence["phase"] = "available" if available else "idle"
+        record(OUT, "4-dark-updates-neutral-hero", evidence)
+        ok(f"Actual neutral updater hero and system primary CTA verified: {evidence}")
+    finally:
+        shell("cmd uimode night no")
+        time.sleep(4)
     back()
-    see("App information")
+    # "App information" may be clipped above the restored scroll position.
+    # This real settings control and the next Back prove the navigation.
+    for _ in range(4):
+        if "Wait for slow viewers" in texts(): break
+        shell("input swipe 540 550 540 1650 350")
+    see("Wait for slow viewers", 30)
     back()
     see("Create a room")
 
@@ -164,7 +230,7 @@ def hosts():
     screenshot("5-picker")
     tap("pretend-movie.mp4", timeout=40)
     see("Nobody has joined yet", 40)
-    screenshot("6-host")
+    capture_layout(adb, shell, PACKAGE, OUT, "6-host", ["Nobody has joined yet", "Home", "Settings", "Quit"], ("Host watch party", "MovieTogether"))
     scroll()
     tap("Viewers on another network")
     scroll()
@@ -178,21 +244,69 @@ def hosts():
     see("1 viewer connected")
 
 
-def streams():
+def streams(require_native=True):
     """the viewer can download any part of the video"""
     size = len(open(MOVIE, "rb").read())
-    c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
     auth = {"Authorization": f"Bearer {viewer.token}"}
-    c.request("GET", "/media", headers={**auth, "Range": f"bytes={size - 10}-"})
-    r = c.getresponse()
-    if (r.status, len(r.read()), r.getheader("Content-Type")) != (206, 10, "video/mp4"):
-        raise CheckFailed(f"range: {r.status} {r.getheaders()}")
-    c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
-    c.request("GET", "/media")
-    if c.getresponse().status != 401:
-        raise CheckFailed("the video is served without an invitation")
-    ok("the end of the file arrives, and nothing without the invitation")
+    def request(range_value=None, authorized=True):
+        with_headers = dict(auth) if authorized else {}
+        if range_value is not None:
+            with_headers["Range"] = range_value
+        c = http.client.HTTPConnection("127.0.0.1", 18787, timeout=20)
+        try:
+            c.request("GET", "/media", headers=with_headers)
+            r = c.getresponse()
+            return r.status, r.getheader("Content-Range"), r.getheader("Content-Type"), r.read()
+        finally:
+            c.close()
 
+    with open(MOVIE, "rb") as source:
+        for header, start, end in [(f"bytes={size - 10}-", size - 10, size - 1),
+                                   ("bytes=-10", size - 10, size - 1),
+                                   ("bytes=25-35", 25, 35),
+                                   (f"bytes={size - 5}-{size + 50}", size - 5, size - 1)]:
+            source.seek(start)
+            want = source.read(end - start + 1)
+            actual = request(header)
+            if actual != (206, f"bytes {start}-{end}/{size}", "video/mp4", want):
+                raise CheckFailed(f"incorrect Range response: {header}, {actual[:3]}")
+    for header in (f"bytes={size}-", "bytes=3-2", "bytes=0-1,3-5", "bytes=0-9223372036854775808"):
+        status, content_range, _, body = request(header)
+        if (status, content_range, body) != (416, f"bytes */{size}", b""):
+            raise CheckFailed(f"invalid Range response: {header}, {status}, {content_range}")
+    if request("bytes=0-1", authorized=False)[0] != 401:
+        raise CheckFailed("the video is served without an invitation")
+    if require_native and "native range parser used" not in adb("logcat", "-d", "-s", "RustHttpRange:I", "*:S"):
+        raise CheckFailed("release build did not execute the Rust native range parser")
+    ok("exact range bytes, invalid ranges and authorization verified")
+    with open(MOVIE, "rb") as source:
+        sample = source.read(300_000)
+    compare_http(shell, OUT, PACKAGE, 18787, "/media", auth, sample,
+                 "candidate" if require_native else "stable")
+    if require_native:
+        ok("actual Rust JNI range parsing verified")
+
+
+def stable_reference():
+    """Install and actually start the published signed stable; run the same HTTP workload."""
+    apk = stable_apk("MovieTogether", sys.argv[1], OUT)
+    become_root()
+    install(apk, PACKAGE)
+    verify_reference_version(shell, PACKAGE, OUT)
+    shell("settings put secure immersive_mode_confirmations confirmed")
+    adb("push", MOVIE, "/sdcard/Movies/pretend-movie.mp4")
+    shell("content call --method scan_volume --uri content://media --arg external_primary", check=False)
+    for permission in ("POST_NOTIFICATIONS", "ACCESS_LOCAL_NETWORK"):
+        shell(f"pm grant {PACKAGE} android.permission.{permission}", check=False)
+    launch(PACKAGE, ".MainActivity")
+    see("Create a room")
+    hosts()
+    streams(require_native=False)
+    tap("Quit", last=True)
+    wait_for("reference viewer disconnected", lambda: viewer.last("closed"))
+    assert_quit(shell, PACKAGE, ("HostService",))
+    ok("published signed stable started and served synthetic media")
+    launch(PACKAGE, ".MainActivity")
 
 def listens():
     """the host's phone writes subtitles from the movie's own sound, and the viewer gets them"""
@@ -204,6 +318,12 @@ def listens():
     tap("Download and make")
     began = time.time()
     see("Subtitles made on this phone", 600)
+    if "actual Rust integer PCM resampler used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("release subtitle recognition did not execute Rust PCM conversion")
+    ok("actual Rust PCM conversion while recognizing speech verified")
+    if "actual Rust subtitle segmentation used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("release subtitle recognition did not execute Rust subtitle segmentation")
+    ok("actual Rust word-to-cue segmentation verified")
     print(f"  {time.time() - began:.0f} s for the download and 15 minutes of sound")
     cues = []
     for event in viewer.events:
@@ -479,6 +599,33 @@ def survives():
     see("Rejoin last room")
 
 
+def fractional_listens():
+    """A second synthetic movie actually exercises 44.1 kHz PCM on the host."""
+    adb("push", FRACTIONAL, "/sdcard/Movies/fractional-movie.mp4")
+    shell("content call --method scan_volume --uri content://media --arg external_primary", check=False)
+    tap("Choose movie & host")
+    time.sleep(3)
+    tap("fractional-movie.mp4", timeout=40)
+    see("Nobody has joined yet", 40)
+    scroll()
+    tap("Make subtitles from the sound")
+    see("Which language is spoken?")
+    see("Ready")
+    tap("Make subtitles")
+    see("Subtitles made on this phone", 120)
+    if "actual Rust fractional PCM resampler used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("44.1 kHz release recognition did not execute Rust fractional PCM")
+    ok("actual Rust fractional PCM conversion while recognizing 44.1 kHz speech verified")
+    if "actual Rust direct PCM buffer used" not in adb("logcat", "-d", "-s", "SpeechPcm:I", "*:S"):
+        raise CheckFailed("real decoder direct PCM path not exercised")
+    ok("actual Rust direct PCM decoder buffer verified")
+    screenshot("14-fractional-subtitles")
+    scroll()
+    scroll()
+    tap("End room")
+    see("Create a room")
+
+
 def quits():
     """Quit from a new live hosted room closes the viewer and service, without force-stopping."""
     hosts()
@@ -487,6 +634,12 @@ def quits():
     tap("Quit", last=True)
     wait_for("the viewer was told the room closed", lambda: viewer.last("closed"))
     assert_quit(shell, PACKAGE, ("HostService",))
+    markers = adb("logcat", "-d", "-s", "RoomNative:I", "*:S")
+    for marker in ("Rust host revision reducer used", "Rust adaptive viewer reducer used",
+                   "Rust host stall policy used", "Rust latency window used"):
+        if marker not in markers:
+            raise CheckFailed(f"Actual signed room state path not exercised: {marker}")
+        ok(marker)
 
 
 if __name__ == "__main__":
@@ -496,4 +649,7 @@ if __name__ == "__main__":
                     "-i", SPEECH, "-af", "adelay=20000:all=1,apad", "-t", "900", "-ac", "2", "-ar", "48000", "-c:v", "libx264", "-preset", "ultrafast",
                     "-g", "48", "-b:v", "300k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k",
                     "-movflags", "+faststart", MOVIE], check=True)
-    run(PACKAGE, [starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits], final_check=quits)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15",
+                    "-i", SPEECH, "-af", "adelay=3000:all=1,apad", "-t", "14", "-ac", "2", "-ar", "44100",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", FRACTIONAL], check=True)
+    run(PACKAGE, [stable_reference, starts, joins, survives, hosts, streams, listens, stays_connected, ends_once, waits, fractional_listens], final_check=quits)

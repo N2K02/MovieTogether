@@ -10,14 +10,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -32,16 +30,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.movietogether.app.watch.*
+import dev.n2k02.theme.N2K02DashboardPanel
+import dev.n2k02.theme.N2K02DashboardSectionHeader
+import dev.n2k02.theme.N2K02DashboardStatusChip
+import dev.n2k02.theme.N2K02DashboardTone
+import dev.n2k02.theme.N2K02SettingsGroup
+import dev.n2k02.theme.N2K02SettingsRow
+import dev.n2k02.theme.N2K02SettingsToggleRow
+import dev.n2k02.theme.N2K02SettingsDivider
 import dev.n2k02.updater.N2K02UpdateScreen
 import dev.n2k02.updater.hasPendingUpdate as hasSharedPendingUpdate
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AdmittedActivity() {
     private val incomingInvitation = mutableStateOf<String?>(null)
     private val pipMode = mutableStateOf(false)
     private var canEnterPip = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!sessionAdmitted) return
         LiveUpdater.init(this)
         RoomRuntime.waitForViewers = RoomPreferences.waitForViewers(this)
         AppLog.init(applicationContext)
@@ -88,10 +95,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!sessionAdmitted) return
         RoomChatBubbleNotifications.setAppForeground(!isInPictureInPictureMode)
     }
 
     override fun onStop() {
+        if (!sessionAdmitted) { super.onStop(); return }
         RoomChatBubbleNotifications.setAppForeground(false)
         if (!isInPictureInPictureMode) RoomChatBubbleNotifications.showRoomBubble()
         super.onStop()
@@ -99,12 +108,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!sessionAdmitted) return
         setIntent(intent)
         incomingInvitation.value = intent.dataString
     }
 
     override fun onResume() {
         super.onResume()
+        if (!sessionAdmitted) return
         LiveUpdater.onResume(this)
     }
 }
@@ -238,14 +249,16 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                 }
                 return
             }
-            RoomRuntime.leaveRoom()
+            if (runCatching { RoomRuntime.joinRoom(address) }.isFailure) {
+                joinError = "Unable to join the room right now. Please try again."
+                return
+            }
             currentGuestString = address.appLink
             lastJoinedString = address.appLink
             roomHistory.edit().putString("lastJoinedLink", address.appLink).apply()
             showChat = false
             lastSeenMessageCount = 0
             selectedFileString = null
-            RoomRuntime.joinRoom(address)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED) {
@@ -256,11 +269,16 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
         }
         val code = FirebaseRoomDirectory.extractCode(text)
         if (code != null) {
+            val ticket = SessionAdmission.beginWork("room-discovery") ?: return
             joinError = "Looking up Firebase room…"
-            FirebaseRoomDirectory.resolve(context, code) { resolved ->
-                resolved.onSuccess(::connect)
-                    .onFailure { joinError = it.message ?: "Cloud room unavailable" }
-            }
+            try {
+                FirebaseRoomDirectory.resolve(context, code) { resolved ->
+                    try {
+                        resolved.onSuccess(::connect)
+                            .onFailure { joinError = it.message ?: "Cloud room unavailable" }
+                    } finally { ticket.close() }
+                }
+            } catch (t: RuntimeException) { ticket.close(); joinError = "Cloud room unavailable" }
         } else {
             runCatching { RoomAddress.parse(text) }
                 .onSuccess(::connect)
@@ -278,10 +296,13 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
         }.getOrNull() ?: "Selected movie"
+        if (!HostService.start(context, uri, title)) {
+            SessionAdmission.notifyBusy(context)
+            return
+        }
         RoomRuntime.leaveRoom()
         showChat = false
         lastSeenMessageCount = 0
-        HostService.start(context, uri, title)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED) {
@@ -312,6 +333,7 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
 
     CompositionLocalProvider(LocalFullscreen provides (fullscreen && !inSystemPictureInPicture)) {
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (!inPictureInPicture) TopAppBar(
                 title = {
@@ -410,32 +432,34 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                             }) { Text("Forget") }
                         }
                     }
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Create a room", style = MaterialTheme.typography.titleLarge)
-                            Text("Pick a video on this phone. It stays here and is streamed to your guests.")
-                            Button(onClick = { picker.launch(arrayOf("video/*")) }) {
-                                Icon(Icons.Rounded.FolderOpen, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Choose movie & host")
-                            }
+                    N2K02DashboardPanel(Modifier.fillMaxWidth()) {
+                        N2K02DashboardSectionHeader(
+                            title = "Create a room",
+                            subtitle = "Pick a video on this phone. It stays here and is streamed to your guests.",
+                            icon = Icons.Rounded.Movie,
+                        )
+                        Button(onClick = { picker.launch(arrayOf("video/*")) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Icon(Icons.Rounded.FolderOpen, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose movie & host")
                         }
                     }
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Join a room", style = MaterialTheme.typography.titleLarge)
-                            OutlinedTextField(
-                                value = joinText, onValueChange = { joinText = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Paste invite link") },
-                                singleLine = true,
-                            )
-                            if (joinError != null) Text(joinError!!, color = MaterialTheme.colorScheme.error)
-                            if (localNetworkBlocked) OutlinedButton(onClick = { openAppSettings(context) }) {
-                                Text("Open Android settings")
-                            }
-                            Button(onClick = { connectInvitation(joinText) }) { Text("Join watch party") }
+                    N2K02DashboardPanel(Modifier.fillMaxWidth()) {
+                        N2K02DashboardSectionHeader("Join a room", Icons.Rounded.Groups)
+                        OutlinedTextField(
+                            value = joinText, onValueChange = { joinText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Paste invite link") },
+                            singleLine = true,
+                        )
+                        if (joinError != null) Text(joinError!!, color = MaterialTheme.colorScheme.error)
+                        if (localNetworkBlocked) OutlinedButton(onClick = { openAppSettings(context) },
+                            modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Open Android settings")
                         }
+                        Button(onClick = { connectInvitation(joinText) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Join watch party") }
                     }
                 }
                 Screen.HOST -> {
@@ -444,24 +468,27 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                             WatchPlayer(selectedFile!!, true, null, displayName, inPictureInPicture) { fullscreenWanted = it }
                         }
                         if (!inPictureInPicture) {
-                        Text(host.title, style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            when (host.viewers) {
-                                0 -> "Nobody has joined yet"
-                                1 -> "1 viewer connected"
-                                else -> "${host.viewers} viewers connected"
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                            N2K02DashboardSectionHeader(host.title, Icons.Rounded.Movie, compact = true)
+                            N2K02DashboardStatusChip(
+                                text = when (host.viewers) {
+                                    0 -> "Nobody has joined yet"
+                                    1 -> "1 viewer connected"
+                                    else -> "${host.viewers} viewers connected"
+                                },
+                                tone = if (host.viewers > 0) N2K02DashboardTone.GOOD else N2K02DashboardTone.NEUTRAL,
+                                compact = true,
+                                icon = Icons.Rounded.Groups,
+                            )
+                        }
                         if (selectedFile != null) HostSubtitles(selectedFile!!)
-                        if (!localNetworkGranted) ElevatedCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Viewers cannot connect yet", style = MaterialTheme.typography.titleMedium)
-                                Text("Android is blocking local network access for MovieTogether.")
-                                Button(onClick = {
-                                    withLocalNetwork { granted -> if (!granted) openAppSettings(context) }
-                                }) { Text("Allow") }
-                            }
+                        if (!localNetworkGranted) N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                            N2K02DashboardSectionHeader("Viewers cannot connect yet", Icons.Rounded.Wifi,
+                                tone = N2K02DashboardTone.WARN, compact = true,
+                                subtitle = "Android is blocking local network access for MovieTogether.")
+                            Button(onClick = {
+                                withLocalNetwork { granted -> if (!granted) openAppSettings(context) }
+                            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Allow") }
                         }
                         val address = host.address
                         if (address != null) {
@@ -594,17 +621,28 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                         if (guest.connected || guest.reconnecting) {
                             WatchPlayer(Uri.parse(currentGuest!!.mediaUrl), false, currentGuest,
                                 displayName, inPictureInPicture) { fullscreenWanted = it }
-                            if (guest.reconnecting && !inPictureInPicture) Text(
-                                guest.error ?: "Reconnecting…", color = MaterialTheme.colorScheme.error)
+                            if (!inPictureInPicture) N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                                N2K02DashboardSectionHeader(
+                                    title = if (guest.reconnecting) guest.error ?: "Reconnecting…" else "Connected to room",
+                                    icon = Icons.Rounded.Groups,
+                                    tone = if (guest.reconnecting) N2K02DashboardTone.WARN else N2K02DashboardTone.GOOD,
+                                    compact = true,
+                                )
+                            }
                         } else if (!inPictureInPicture) {
-                            Text(guest.error ?: "Connecting…")
-                            Text(
-                                "MovieTogether retries dropped connections automatically. " +
-                                    "You can also retry now or leave this room.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Button(onClick = { RoomRuntime.joinRoom(currentGuest!!) }) {
-                                Text("Retry now")
+                            N2K02DashboardPanel(Modifier.fillMaxWidth(), compact = true) {
+                                N2K02DashboardSectionHeader(
+                                    title = guest.error ?: "Connecting…",
+                                    icon = Icons.Rounded.Groups,
+                                    tone = if (guest.error != null) N2K02DashboardTone.WARN else N2K02DashboardTone.INFO,
+                                    compact = true,
+                                    subtitle = "MovieTogether retries dropped connections automatically. " +
+                                        "You can also retry now or leave this room.",
+                                )
+                                Button(onClick = { runCatching { RoomRuntime.joinRoom(currentGuest!!) }.onFailure { SessionAdmission.notifyBusy(context) } },
+                                    modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("Retry now")
+                                }
                             }
                         }
                         if (!inPictureInPicture) OutlinedButton(onClick = {
@@ -618,75 +656,77 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
                     }
                 }
                 Screen.SETTINGS -> {
-                    Text(
-                        "App information",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 8.dp),
-                    )
                     val watching = remember(context) { PlaybackMemory.of(context) }
                     var continueMovies by remember { mutableStateOf(watching.enabled) }
                     var waitForViewers by remember { mutableStateOf(RoomPreferences.waitForViewers(context)) }
-                    SettingSwitch(
-                        Icons.Rounded.History, "Continue where you left off",
-                        "Opens a movie you host at the last scene", continueMovies,
-                    ) { continueMovies = it; watching.enabled = it }
-                    SettingSwitch(
-                        Icons.Rounded.HourglassTop, "Wait for slow viewers",
-                        "Pauses by itself when someone's video stops loading, and goes on once they catch up. " +
-                            "It stops waiting for a connection that keeps failing.", waitForViewers,
-                    ) { waitForViewers = it; RoomPreferences.setWaitForViewers(context, it) }
                     var autoSubtitles by remember { mutableStateOf(RoomPreferences.autoSubtitles(context)) }
-                    SettingSwitch(
-                        Icons.Rounded.Subtitles, "Make subtitles by itself",
-                        "For every movie you host, on this phone, in a language you downloaded once. " +
-                            "Not when the battery is below ${AutoSubtitles.MIN_BATTERY}%.", autoSubtitles,
-                    ) { autoSubtitles = it; RoomPreferences.setAutoSubtitles(context, it) }
-                    DownloadedLanguages()
-                    ListItem(
-                        headlineContent = { Text("Hosting and connectivity") },
-                        supportingContent = {
-                            Text("Port ${RoomRuntime.PORT} · IPv4: ${RoomRuntime.availableIPv4().joinToString().ifBlank { "unavailable" }}")
-                        },
-                        leadingContent = { Icon(Icons.Rounded.Wifi, null) },
-                    )
-                    Text(
-                        "Firebase project: movietogether-45988 · Status: $cloudStatus",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                    Text(
-                        "Firebase provides invitations only, not video relay. HTTP/WS is not encrypted; " +
-                            "host on trusted networks with direct access to TCP 8787.",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Chat bubbles") },
-                        supportingContent = {
-                            Text("Show room messages as an Android conversation bubble " +
-                                "when minimized. Notifications and bubbles must be enabled in Android settings.")
-                        },
-                        leadingContent = { Icon(Icons.Rounded.ChatBubble, null) },
-                        modifier = Modifier.clickable {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                                PackageManager.PERMISSION_GRANTED) {
-                                chatPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                RoomChatBubbleNotifications.openBubbleSettings(context)
-                            }
-                        },
-                    )
-                    HorizontalDivider(Modifier.padding(top = 8.dp))
-                    ListItem(
-                        headlineContent = { Text("About & updates") },
-                        supportingContent = { Text(if (updaterState.hasSharedPendingUpdate())
-                            "Update available" else "Version and update checks") },
-                        leadingContent = { Icon(Icons.Rounded.Info, null) },
-                        trailingContent = { dev.n2k02.updater.N2K02UpdateBadge(updaterState) },
-                        modifier = Modifier.clickable { page = Screen.UPDATES },
-                    )
+                    N2K02SettingsGroup(title = "Playback") {
+                        N2K02SettingsToggleRow(
+                            title = "Continue where you left off",
+                            subtitle = "Opens a movie you host at the last scene",
+                            icon = Icons.Rounded.History, checked = continueMovies,
+                            onCheckedChange = { continueMovies = it; watching.enabled = it },
+                        )
+                        N2K02SettingsDivider()
+                        N2K02SettingsToggleRow(
+                            title = "Wait for slow viewers",
+                            subtitle = "Pauses by itself when someone's video stops loading, and goes on once they catch up. " +
+                                "It stops waiting for a connection that keeps failing.",
+                            icon = Icons.Rounded.HourglassTop, checked = waitForViewers,
+                            onCheckedChange = { waitForViewers = it; RoomPreferences.setWaitForViewers(context, it) },
+                        )
+                    }
+                    N2K02SettingsGroup(title = "Subtitles") {
+                        N2K02SettingsToggleRow(
+                            title = "Make subtitles by itself",
+                            subtitle = "For every movie you host, on this phone, in a language you downloaded once. " +
+                                "Not when the battery is below ${AutoSubtitles.MIN_BATTERY}%.",
+                            icon = Icons.Rounded.Subtitles, checked = autoSubtitles,
+                            onCheckedChange = { autoSubtitles = it; RoomPreferences.setAutoSubtitles(context, it) },
+                        )
+                        DownloadedLanguages()
+                    }
+                    N2K02SettingsGroup(title = "Connections") {
+                        N2K02SettingsRow(
+                            title = "Hosting and connectivity",
+                            subtitle = "Port ${RoomRuntime.PORT} · IPv4: ${RoomRuntime.availableIPv4().joinToString().ifBlank { "unavailable" }}",
+                            icon = Icons.Rounded.Wifi,
+                        )
+                        N2K02SettingsDivider()
+                        N2K02SettingsRow(
+                            title = "Invitation service",
+                            subtitle = "Firebase project: movietogether-45988 · Status: $cloudStatus. " +
+                                "Firebase provides invitations only, not video relay. HTTP/WS is not encrypted; " +
+                                "host on trusted networks with direct access to TCP 8787.",
+                            icon = Icons.Rounded.Cloud,
+                        )
+                    }
+                    N2K02SettingsGroup(title = "Notifications") {
+                        N2K02SettingsRow(
+                            title = "Chat bubbles",
+                            subtitle = "Show room messages as an Android conversation bubble " +
+                                "when minimized. Notifications and bubbles must be enabled in Android settings.",
+                            icon = Icons.Rounded.ChatBubble,
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                                    PackageManager.PERMISSION_GRANTED) {
+                                    chatPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    RoomChatBubbleNotifications.openBubbleSettings(context)
+                                }
+                            },
+                        )
+                    }
+                    N2K02SettingsGroup(title = "App information") {
+                        N2K02SettingsRow(
+                            title = "About & updates",
+                            subtitle = if (updaterState.hasSharedPendingUpdate()) "Update available" else "Version and update checks",
+                            icon = Icons.Rounded.Info,
+                            onClick = { page = Screen.UPDATES },
+                            trailing = { dev.n2k02.updater.N2K02UpdateBadge(updaterState) },
+                        )
+                    }
                 }
                 Screen.UPDATES -> {
                     val experimental by LiveUpdater.experimentalEnabled.collectAsState()
@@ -729,23 +769,12 @@ private fun MovieTogetherApp(incomingInvitation: String?, inSystemPictureInPictu
         ModalBottomSheet(
             onDismissRequest = { showChat = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             ChatPanel(displayName, { displayName = RoomProfile.setName(context, it) })
         }
     }
 }
-
-@Composable
-private fun SettingSwitch(
-    icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, explanation: String,
-    checked: Boolean, onChange: (Boolean) -> Unit,
-) = ListItem(
-    headlineContent = { Text(title) },
-    supportingContent = { Text(explanation) },
-    leadingContent = { Icon(icon, null) },
-    trailingContent = { Switch(checked = checked, onCheckedChange = null) },
-    modifier = Modifier.toggleable(checked, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onChange),
-)
 
 /** Hides the system bars and turns the phone sideways while the video is full screen. */
 @Composable
@@ -787,7 +816,8 @@ internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit, sh
                         .fillMaxWidth(0.88f),
                     shape = RoundedCornerShape(16.dp),
                     color = if (isMine) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant,
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 ) {
                     Column(Modifier.padding(12.dp)) {
                         Text(if (isMine) "You" else message.sender, style = MaterialTheme.typography.labelSmall)
@@ -807,7 +837,7 @@ internal fun ChatPanel(displayName: String, setDisplayName: (String) -> Unit, sh
                 draft = ""
             },
             enabled = draft.isNotBlank(),
-            modifier = Modifier.align(Alignment.End),
+            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp),
         ) { Text("Send message") }
         Spacer(Modifier.height(8.dp))
     }

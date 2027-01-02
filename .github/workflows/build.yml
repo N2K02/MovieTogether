@@ -46,6 +46,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.9.4'
+      - uses: ./.github/actions/setup-speech-rust
 
       - name: Configure APK build channel
         run: |
@@ -101,8 +102,10 @@ jobs:
             echo "APK_NAME=$APP-$ver" >> "$GITHUB_ENV"
           fi
 
-          changes=$(git log --no-merges --pretty='- %s' -40)
-          [ -n "$changes" ] || changes="- Rebuild, no code changes"
+          python3 .github/scripts/release_notes.py --self-test || exit 1
+          channel=stable
+          [ "$GITHUB_EVENT_NAME" != "pull_request" ] || channel=experimental
+          changes=$(python3 .github/scripts/release_notes.py RELEASE_NOTES.md "$channel") || exit 1
           {
             echo "## $APP $ver"
             echo "Version code: $VERSION_CODE"
@@ -112,6 +115,8 @@ jobs:
             echo
             echo "### Install"
             echo "Download the signed APK below and install it on your phone."
+            echo
+            printf '_Built from `%s`_\n' "${BUILD_COMMIT::7}"
           } > release-notes.md
 
 
@@ -149,10 +154,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION_SUFFIX=""
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            VERSION_SUFFIX="-experimental.$GITHUB_RUN_NUMBER"
-          fi
+          # experimental_naming.py already exported the visible sequence. Never derive
+          # this from GITHUB_RUN_NUMBER (the run number remains in the legacy internal tag).
+          VERSION_SUFFIX="${VERSION_SUFFIX:-}"
+          export VERSION_SUFFIX
+          bash .github/scripts/release-version-contract.sh expected
+          sed -i "1c## $APP $VERSION$VERSION_SUFFIX" release-notes.md
           gradle --no-daemon testDebugUnitTest assemble$BUILD_VARIANT \
             -PappVersion="$VERSION" \
             -PappVersionCode="$VERSION_CODE" \
@@ -185,6 +192,12 @@ jobs:
             --lineage "$K/lineage" --rotation-min-sdk-version 28 \
             --out "$APK_NAME.apk" "$UNSIGNED"
           "$BT/apksigner" verify --print-certs "$APK_NAME.apk" | grep -E "Signer.*(DN|SHA-1 digest|SHA-256 digest)"
+          "$BT/zipalign" -c -P 16 4 "$APK_NAME.apk" || exit 1
+          python3 -m unittest discover -s .github/scripts -p test_networkcore_apk.py || exit 1
+          python3 .github/scripts/verify-networkcore-apk.py "$APK_NAME.apk" || exit 1
+          python3 .github/scripts/verify-shizuku-provider.py --self-test || exit 1
+          python3 .github/scripts/verify-shizuku-provider.py "$BT/aapt2" "$APK_NAME.apk" com.movietogether.app || exit 1
+          bash .github/scripts/release-version-contract.sh verify "$("$BT/aapt" dump badging "$APK_NAME.apk")"
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v7

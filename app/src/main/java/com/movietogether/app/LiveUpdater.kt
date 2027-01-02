@@ -14,7 +14,7 @@ internal object LiveUpdater {
     private lateinit var app: Context
     private var instance: UpdaterController? = null
     val experimentalEnabled = MutableStateFlow(false)
-    val installGuard = UpdateInstallGuard { true }
+    val installGuard = UpdateInstallGuard { SessionAdmission.manualIdle() }
 
     fun init(context: Context) {
         app = context.applicationContext

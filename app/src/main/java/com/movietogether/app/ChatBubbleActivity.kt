@@ -1,7 +1,6 @@
 package com.movietogether.app
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -15,9 +14,10 @@ import com.movietogether.app.watch.RoomRuntime
 
 /** Lightweight Compose surface displayed by Android as an expanded conversation bubble. */
 @OptIn(ExperimentalMaterial3Api::class)
-class ChatBubbleActivity : ComponentActivity() {
+class ChatBubbleActivity : AdmittedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!sessionAdmitted) return
         setContent {
             MovieTogetherTheme {
                 val profile = remember {
@@ -36,6 +36,7 @@ class ChatBubbleActivity : ComponentActivity() {
                     onDispose { profile.unregisterOnSharedPreferenceChangeListener(listener) }
                 }
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
                         TopAppBar(
                             title = { Text("MovieTogether chat") },
@@ -64,10 +65,12 @@ class ChatBubbleActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!sessionAdmitted) return
         RoomChatBubbleNotifications.setAppForeground(true)
     }
 
     override fun onStop() {
+        if (!sessionAdmitted) { super.onStop(); return }
         RoomChatBubbleNotifications.setAppForeground(false)
         super.onStop()
     }

@@ -9,6 +9,17 @@ object RangeParser {
     fun parse(header: String?, size: Long): ByteRange? {
         if (size <= 0) return null
         if (header.isNullOrBlank()) return ByteRange(0, size - 1)
+        val native = RustHttpRange.parse(header, size) ?: return parseKotlin(header, size)
+        return when (native.status) {
+            -1 -> null
+            0 -> ByteRange(0, size - 1)
+            else -> ByteRange(native.start, native.end)
+        }
+    }
+
+    internal fun parseKotlin(header: String?, size: Long): ByteRange? {
+        if (size <= 0) return null
+        if (header.isNullOrBlank()) return ByteRange(0, size - 1)
         val match = Regex("^bytes=(\\d*)-(\\d*)$").matchEntire(header.trim()) ?: return null
         val left = match.groupValues[1]
         val right = match.groupValues[2]

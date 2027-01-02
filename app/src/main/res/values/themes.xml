@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same light window as before; dark window is selected by Android night mode. -->
+    <style name="Theme.MovieTogether" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/n2k02_window_background</item>
+        <item name="android:colorAccent">@color/n2k02_control_accent</item>
+    </style>
+</resources>

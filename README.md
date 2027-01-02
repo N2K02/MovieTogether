@@ -79,3 +79,48 @@ Gradle needs `N2K02_PACKAGES_TOKEN` for private theme and updater GitHub Package
 - Firebase does **not** carry video data, enable NAT traversal or guarantee remote playback; guests still access TCP port `8787` on the host's reachable IP/port. Direct HTTP/WS is unencrypted.
 - Firebase Console setup is required: enable anonymous sign-in and publish `firebase/database.rules.json` in **Realtime Database → Rules**. Do not import it under Data.
 - See [Firebase setup](docs/firebase-setup.md).
+
+### Shared native HTTP Range parser
+
+The local media server uses the optional ARNE `dev.n2k02:networkcore-lan:0.1.0-exp-c4bc3bba1919`
+library for bounded ASCII range interpretation, retaining the original Kotlin fallback for
+unsupported input, missing libraries or ABI issues. It uses strict Movie range policy, preserving existing
+HTTP behavior. File IO, authorization (where applicable), local network permissions, socket
+lifecycle and casting/sync stay app-owned. No cellular routing, HTTPS client engine or
+unnecessary runtime dependencies are added.
+
+The shared AAR is version- and SHA-256-pinned, preserves ARM64, ARMv7 and x86_64, and
+has 16 KiB-aligned ELF load segments. Builds require the existing N2K02 Packages access.
+Actual host JNI tests use the separately version-pinned, SHA-verified Linux x86_64 host fixture
+(test-only, never in the APK) with CheckJNI, unchanged fallback parity and JNI boundary tests.
+The signed minified release emulator must exercise actual native parsing and exact range
+responses, preserving all existing app checks. Comparative CPU, PSS, APK payload and
+HTTP workload metrics are observations, not guaranteed network/battery gains.
+
+### Native direct speech PCM
+The on-device, local subtitle decoder passes its checked MediaCodec PCM byte
+window directly to the existing Rust resampler before releasing the buffer.
+Integer and fractional rates, PCM16 and floating-point samples, aligned and
+unaligned windows, exact carry/phase and Java-compatible rounding remain
+covered by synthetic parity tests. Unsupported layout or unavailable native
+code retains the original managed copy/conversion path. No buffer or media
+data is retained or sent anywhere. Host benchmarks with 256 synthetic 8192
+sample blocks reduced Java allocations roughly 70–73%; measured CPU depends
+on sample format (PCM16 faster, float slower in the host trial), so no claim
+about actual phone battery or overall model inference time.
+
+### Rust room state engine
+The app-owned native reducer now handles host revision/control/seek/automatic
+pause/end/periodic position events, adaptive viewer speed/jump and learned
+resume delay, recent round-trip latency and per-viewer repeated-stall decisions.
+Kotlin still owns authenticated room/session identity, media player and
+WebSocket/HTTP I/O, UI/lifecycle, clocks, and exact snapshot attribution.
+Original managed algorithms remain fallback; no native handles or private
+room messages cross the numeric JNI boundary. Seeded synthetic parity and
+actual signed release room tests cover both host and guest execution.
+The host synthetic 10,000-tick equivalent managed/native test measured
+0.40→2.05ms wall and 0.40→2.03ms CPU; JNI overhead costs more for these tiny
+decisions, although it is negligible per playback tick. Java allocated bytes
+244,528→324,528 before minor no-change allocation reuse. No real phone energy
+or playback-speed improvement is claimed. Media3, Vosk, Firebase invitation
+services, OkHttp and NanoHTTPD remain required by existing features.

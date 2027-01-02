@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Process
 import android.util.Log
+import com.movietogether.app.SessionAdmission
 import com.movietogether.app.RoomPreferences
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -84,13 +85,18 @@ object RoomSubtitles {
             return
         }
         if (!RoomPreferences.autoSubtitles(app)) return
-        thread(name = "language") {
-            val language = suggestedLanguage(app, movie)
-            val battery = app.getSystemService(BatteryManager::class.java)
-            if (AutoSubtitles.shouldStart(true, made.declined(movie.toString()), SpeechModels(app).ready(language),
-                    battery.isCharging, battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)) &&
-                RoomRuntime.host.value.running) make(app, movie, language)
-        }
+        val ticket = SessionAdmission.beginWork("room-language") ?: return
+        try {
+            thread(name = "language") {
+                try {
+                    val language = suggestedLanguage(app, movie)
+                    val battery = app.getSystemService(BatteryManager::class.java)
+                    if (AutoSubtitles.shouldStart(true, made.declined(movie.toString()), SpeechModels(app).ready(language),
+                            battery.isCharging, battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)) &&
+                        RoomRuntime.host.value.running) make(app, movie, language)
+                } finally { ticket.close() }
+            }
+        } catch (t: RuntimeException) { ticket.close(); throw t }
     }
 
     /** The file may name its language; otherwise the last one used is the best guess. */
@@ -99,12 +105,17 @@ object RoomSubtitles {
 
     @Synchronized fun make(context: Context, movie: Uri, language: SpeechLanguage) {
         if (state.value.busy) return
+        val ticket = SessionAdmission.beginWork("room-subtitles") ?: return
         val app = context.applicationContext
         val cancelled = AtomicBoolean()
         work = cancelled
         publish(emptyList())
         state.value = SubtitleState(phase = SubtitleState.Phase.LISTENING, language = language)
-        thread(name = "subtitles") { listen(app, movie, language, cancelled) }
+        try {
+            thread(name = "subtitles") {
+                try { listen(app, movie, language, cancelled) } finally { ticket.close() }
+            }
+        } catch (t: RuntimeException) { ticket.close(); throw t }
     }
 
     private fun listen(context: Context, movie: Uri, language: SpeechLanguage, cancelled: AtomicBoolean) {
@@ -136,7 +147,7 @@ object RoomSubtitles {
                     synchronized(this) { if (!cancelled.get()) publish(SpokenSubtitles.cues(words).dropLast(1)) }
                 }
             }
-            val cues = SpokenSubtitles.cues(words)
+            val cues = SpokenSubtitles.cues(words, onNative = { Log.i("SpeechPcm", "actual Rust subtitle segmentation used") })
             synchronized(this) {
                 if (cancelled.get()) return
                 publish(cues)

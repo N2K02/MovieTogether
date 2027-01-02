@@ -185,6 +185,7 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
     // faster or slower; jumps are only for large ones, and never while the video is still loading.
     if (!isHost && snapshot.playing) {
         LaunchedEffect(player) {
+            var loggedNativeSync = false
             while (isActive) {
                 val current = RoomRuntime.playback.value
                 if (current.revision > 0 && RoomRuntime.guest.value.connected) {
@@ -192,13 +193,20 @@ fun WatchPlayer(uri: Uri, isHost: Boolean, address: RoomAddress?, displayName: S
                     val target = PlaybackSyncPolicy.targetPosition(current, now) + RoomRuntime.latency.oneWayMs
                     if (player.playbackState == Player.STATE_READY) {
                         if (player.playWhenReady != current.playing) player.playWhenReady = current.playing
-                        if (player.isPlaying) when (val action = sync.update(player.currentPosition, target, now)) {
-                            is AdaptiveSync.Action.Jump -> {
-                                player.setPlaybackSpeed(1f)
-                                player.seekTo(action.positionMs)
+                        if (player.isPlaying) {
+                            val action = sync.update(player.currentPosition, target, now)
+                            if (!loggedNativeSync && sync.lastUsedNative) {
+                                loggedNativeSync = true
+                                android.util.Log.i("RoomNative", "Rust adaptive viewer reducer used")
                             }
-                            is AdaptiveSync.Action.Speed -> player.setPlaybackSpeed(action.speed)
-                            AdaptiveSync.Action.None -> Unit
+                            when (action) {
+                                is AdaptiveSync.Action.Jump -> {
+                                    player.setPlaybackSpeed(1f)
+                                    player.seekTo(action.positionMs)
+                                }
+                                is AdaptiveSync.Action.Speed -> player.setPlaybackSpeed(action.speed)
+                                AdaptiveSync.Action.None -> Unit
+                            }
                         }
                     } else if (player.playbackState == Player.STATE_ENDED && target < player.duration - 2_000L) {
                         player.seekTo(target) // The host started again.
